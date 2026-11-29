@@ -145,13 +145,19 @@ public sealed class FakeNetwork : INetworkPlatform
         }
     }
 
-    public IProviderAdapterHandle? OpenProviderAdapter(Guid interfaceGuid, CancellationToken cancellationToken) =>
-        ReadProviderAdapters(interfaceGuid, cancellationToken) switch
+    /// <summary>Runs when the provider instance is prepared (the WMI enumeration that can take seconds).</summary>
+    public Action? OnProviderOpen { get; set; }
+
+    public IProviderAdapterHandle? OpenProviderAdapter(Guid interfaceGuid, CancellationToken cancellationToken)
+    {
+        OnProviderOpen?.Invoke();
+        return ReadProviderAdapters(interfaceGuid, cancellationToken) switch
         {
             [] => null,
             [var one] => new Handle(this, one),
             _ => throw new ToolFailureException(ErrorCodes.AmbiguousTarget, "several"),
         };
+    }
 
     public void SetProviderState(Guid interfaceId, uint state)
     {

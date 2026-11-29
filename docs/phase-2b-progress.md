@@ -28,7 +28,7 @@
 - 追加の NuGet 依存はない。DLL は `iphlpapi.dll` を `DefaultDllImportSearchPaths(System32)` で解決する。WinRT は既存 TFM(`net10.0-windows10.0.19041.0`)の投影を使う。
 - 表は OS が確保し、`try/finally` で必ず `FreeMibTable` する。件数を読んでから内部上限(インターフェース 512、アドレス 4096、経路 8192、積層 4096 行)までだけ読み、超過は `truncated` として完全扱いしない。行の幅は `Marshal.SizeOf<T>()`(SDK の `sizeof` と一致することを Windows.Tests で検査)、先頭行のオフセットは 8 byte 境界の表で 8、`MIB_IFSTACK_TABLE` で 4。対応しないアドレスファミリーの行が 1 つでもあれば表全体を `invalid_data` にする(黙って捨てない)。`ERROR_NOT_FOUND`(空)は正常な空、`ERROR_ACCESS_DENIED` は `permission_denied`、その他は `unavailable`。
 - 構造体: `MIB_IF_ROW2` 1352 byte(Alias +28、Type +1128、フラグ +1152、OperStatus +1156、TransmitLinkSpeed +1192、InOctets +1208、OutOctets +1280)、`SOCKADDR_INET` 28 byte(4 byte 境界)、`MIB_UNICASTIPADDRESS_ROW` 80 byte、`MIB_IPFORWARD_ROW2` 104 byte(`IP_ADDRESS_PREFIX` を展開し、PrefixLength +40、NextHop +44)、`MIB_IFSTACK_ROW` 8 byte。フラグは `InterfaceAndOperStatusFlags` の bit0 HardwareInterface、bit1 FilterInterface、bit2 ConnectorPresent。
-- 呼び出しはすべて同期でキャンセル不能。executor のタイムアウト後もスロット(変更ではロックと電源ゲート)を実完了まで保持する。WMI の列挙には 5 秒のタイムアウトを付け、インスタンスが 512 を超えたら失敗にする。
+- 呼び出しはすべて同期でキャンセル不能。executor のタイムアウト後もスロット(変更ではロックと電源ゲート)を実完了まで保持する。WMI の列挙には 5 秒のタイムアウト(半同期なので各ステップごと)を付け、インスタンスが 512 を超えた時点・取消の時点で直ちに打ち切って失敗にする。例外・取消・上限超過のどの経路でも取得済みのインスタンスを解放し、成功時に選んだ 1 件だけを呼び出し側が所有する。
 
 ### 参照(2026-11-29 に確認)
 
@@ -41,7 +41,9 @@
 - GetInternetConnectionProfile(優先インターフェースのプロファイル、無ければ null): https://learn.microsoft.com/en-us/uwp/api/windows.networking.connectivity.networkinformation.getinternetconnectionprofile
 - NetworkConnectivityLevel(None / LocalAccess / ConstrainedInternetAccess / InternetAccess、「Windows API の報告はヒントにすぎない」): https://learn.microsoft.com/en-us/uwp/api/windows.networking.connectivity.networkconnectivitylevel
 
-**未確認の公式契約**: MSFT_NetAdapter の `Enable` / `Disable` メソッドの個別ページはクラス文書のリンク先が 404 で、戻り値の一覧・同期/非同期・必要権限を公式文書で確認できなかった。このため戻り値は成否の根拠にせず、**同じインスタンスの State の読み戻しだけで verified を判定**する(戻り値 0 でも読み戻しが一致しなければ unknown)。管理者権限は、構成変更を伴う CIM メソッドとして必要と仮定し、通常権限ではツールを非公開にする(fail-closed)。実機で確認するまで「管理者起動で動作する」とは報告しない。
+- Enable / Disable(`uint32 Enable([out] string CmdletOutput)` / `uint32 Disable([out] string CmdletOutput)`。`CmdletOutput` は MSFT_NetAdapter の埋め込みインスタンス。戻り値の一覧・ジョブ・同期/非同期の記述はない): https://learn.microsoft.com/en-us/windows/win32/fwp/wmi/netadaptercimprov/enable-msft-netadapter 、 https://learn.microsoft.com/en-us/windows/win32/fwp/wmi/netadaptercimprov/disable-msft-netadapter (2026-11-29 に確認。クラス文書からのリンク先は 404 だった)
+
+**未確認の公式契約と完了の扱い(PR レビュー対応)**: メソッドの個別ページには戻り値・ジョブ参照・完了の契約が書かれていない。出力引数は `CmdletOutput` だけで、`CIM_ConcreteJob` への参照を返す引数がないため、一般的な CIM の 4096(ジョブ開始)を受けても追跡する手段がない。このメソッド固有の契約として「戻り値 0 = 同期で完了」とも「0 以外 = 拒否」とも証明できない。そこで、**戻り値 0 かつ同じ GUID の State の読み戻しが要求状態のときだけ verified** とし、それ以外(0 以外の戻り値、読み戻し不一致・不能、例外、開始後の取消・タイムアウト)はすべて unknown・retryable=false とする。「要求状態が観測できた」ことだけでは完了とみなさない(戻り値が 0 以外なら、読み戻しが要求状態でも unknown)。unknown の後は Windows 内で変更が続いている可能性があるため、同じ Sysacta プロセスでは以後すべてのアダプター変更要求(現在の状態と同じ値の要求を含む)を、プロバイダーを読む前に `previous_change_unconfirmed` で拒否する(Windows 設定で状態を確かめてから Sysacta を再起動すると解除)。完了を監視するバックグラウンド処理や自動再試行は作らない。なお、ツールが読み戻しで確定した直後に executor のタイムアウト・取消が重なると、応答は unknown でも変更は確定済みなので拒否状態にはならない(安全側の差)。管理者権限は、構成変更を伴う CIM メソッドとして必要と仮定し、通常権限ではツールを非公開にする(fail-closed)。実機で確認するまで「管理者起動で動作する」とは報告しない。
 
 ## ID と別名
 
@@ -98,7 +100,8 @@ MCP 接続の実際の経路は、ソケットからは確定できない。127.
 7. その LUID を使う経路が 1 つもない(`route_in_use`)。
 8. Wi-Fi の場合: ハードウェアでない ifType 71 のインターフェース(モバイル ホットスポット・Wi-Fi Direct の仮想アダプター。物理 NIC と積層関係を持たない)が up・メディア接続・不明、またはアドレスを持つなら拒否(`dependency_present`)。
 9. IP Helper の LUID・Index と MSFT_NetAdapter の NetLuid・InterfaceIndex が一致(`identity_mismatch`)。IP Helper の表に無い対象・同じ GUID の行が複数ある対象は無効化しない。
-10. プロバイダーの列挙(数秒かかり得る)の後、開始点の直前にインターフェース表をもう一度読み、同じ LUID・Index の同じ対象について 1〜4・8 を再判定する(その間にリンクが上がれば拒否)。
+10. 判定に使う 4 つの表(インターフェース・アドレス・経路・積層)は、プロバイダーの列挙(数秒かかり得る)が終わった後に `ReadSnapshot()` でまとめて読む。列挙より古い表は判定に使わない(PR レビュー対応。以前は列挙の前に読んだ表を再利用し、インターフェース表だけ再読していた)。同じプロバイダーインスタンスの NetLuid・InterfaceIndex と照合するので、対象の同一性も同じ表で確かめる。不完全・失敗・対象の変化は OS 変更なしで拒否する。無効化は 4 表すべての完全性を要求する。有効化(再有効化の経路)が使うのはインターフェース表と積層表だけで、この 2 表の完全性だけを要求する(下の「有効化の条件」)。
+11. 以前の変更が未確定(unknown)なら、ロック取得後の最初に拒否する(`previous_change_unconfirmed`、上の「完了の扱い」)。
 
 単なる低トラフィック、他の NIC が up、既定経路でないこと、名前の一致、ループバック接続は条件にしない。
 
@@ -114,18 +117,18 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 
 ### 実行の順序
 
-`ResolveTargetAsync`(ID/別名 → canonical ID、OS 呼び出しなし)→ 電源ゲート(通常の状態変更)→ ロック `network:topology` + `network:adapter:{id}`(全変更で topology を共有するので、2 つの NIC を同時に判定・無効化しない)→ pending 監査 → ロック内で表 4 つとプロバイダーを読み直し、no-op・判定 → (無効化のみ)インターフェース表の再読と再判定 → `BeginSideEffect()`(最終認可)→ 変更世代を開始 → `Enable`/`Disable` を 1 回 → State を最大 10 回(300 ms 間隔、新しい読み戻しは開始から 6 秒まで)読み戻す。最終認可で拒否された場合は変更世代を進めない。
+`ResolveTargetAsync`(ID/別名 → canonical ID、OS 呼び出しなし)→ 電源ゲート(通常の状態変更)→ ロック `network:topology` + `network:adapter:{id}`(全変更で topology を共有するので、2 つの NIC を同時に判定・無効化しない)→ pending 監査 → ロック内で以前の変更の未確定を確認 → プロバイダーを列挙し(no-op はここで判定)、その後に表 4 つを読んで判定 → `BeginSideEffect()`(最終認可)→ 変更世代を開始 → `Enable`/`Disable` を 1 回 → State を最大 10 回(300 ms 間隔、新しい読み戻しは開始から 6 秒まで)読み戻す。最終認可で拒否された場合は変更世代を進めない。
 
 ### 判定の限界
 
-- 開始点直前の再読から呼び出しまでの間(ms 単位)にケーブルが挿される、外部ソフトウェア・ドライバーが構成を変える、といった競合は排除できない。
+- 4 つの表は 1 回ずつ順に読むので原子的ではない。表の読み取りから呼び出しまでの間(ms 単位)にケーブルが挿される、外部ソフトウェア・ドライバーが構成を変える、といった競合は排除できない。
 - 表は OS の観測値で、ドライバーが不正確な状態を報告する場合には判定も誤る。
 - Wi-Fi の Direct 仮想アダプター等、ドライバー独自の構成で物理 NIC が積層表に出る場合は `dependency_present` で拒否される(安全側)。
 
 ## JSON 契約(要点)
 
 - `network_list_adapters`: `measured_at`、`adapters[]`(`id`、`name`(エイリアス名を `UntrustedText` で検証、パス・URI に見えるものは null)、`aliases`、`kind`、`admin_state`、`oper_state`、`media_state`、`transmit_link_speed_bps` / `receive_link_speed_bps`(null 可)、`ipv4_addresses` / `ipv6_addresses`(各 16 件まで、`address`(スコープ ID なし)・`prefix_length`・`scope` = loopback/link_local/unicast、使用可能(preferred/deprecated)なものだけ)、`ipv4_truncated` / `ipv6_truncated`、`admin_change_blocked_reason`(現在の管理状態の逆への変更が今拒否される理由。null は「ここでは否定されない」。実行時に再判定))、`count`、`truncated`、`unidentified_count`、`addresses_unavailable_reason`。MAC・SSID/BSSID・DNS サフィックス・説明(製品名)・PnP パス・ユーザー/PC 名は返さない。
-- `network_get_status`: `adapter_count`、`up_adapter_ids`(ループバック除く)、`ipv4_default_route_adapter_ids` / `ipv6_default_route_adapter_ids`(全件。経路表が不完全なら null と `routes_unavailable_reason`。空配列は「無い」)、`unidentified_default_route_count`、`os_connectivity`(null 可、`os_connectivity_unavailable_reason`)、`unidentified_count`。経路表全体・ゲートウェイ・相手側アドレスは返さない。
+- `network_get_status`: `adapter_count`、`up_adapter_ids`(ループバック除く)、`interfaces_unavailable_reason`(インターフェース表が切り詰められたとき `truncated`。このときアダプター数・up の一覧・既定経路の ID は部分結果で、読めなかったインターフェース上の既定経路は `unidentified_default_route_count` に数える。表を読めない場合はツール全体が `OS_API_ERROR`)、`ipv4_default_route_adapter_ids` / `ipv6_default_route_adapter_ids`(全件。経路表が不完全なら null と `routes_unavailable_reason`。空配列は「無い」)、`unidentified_default_route_count`、`os_connectivity`(null 可、`os_connectivity_unavailable_reason`)、`unidentified_count`。経路表全体・ゲートウェイ・相手側アドレスは返さない。
 - `network_get_traffic`: `measured_at`、`elapsed_ms`、`adapters[]`(`adapter_id`、`name`、`kind`、`oper_state`、`received_bytes_total` / `sent_bytes_total`(2 回目、2 回目が読めなければ 1 回目)、`*_bytes_delta`、`*_bits_per_second`、`rate_unavailable_reason`)、`count`、`truncated`。合算値はない。
 - `network_set_adapter_enabled`: `adapter_id`、`requested_enabled`、`previous_admin_state`、`current_admin_state`、`changed`、`blocked_reason`。結果と status/verification:
 
@@ -136,11 +139,11 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 | 安全判定で拒否(何もしない) | error、`TARGET_PROTECTED`(種別が対象外なら `NOT_SUPPORTED`)、`blocked_reason`、retryable=false |
 | 管理者起動でない | 非公開。直接呼び出しは `ADMIN_REQUIRED` |
 | 管理状態が読めない(State が Unknown/Present) | error `OS_API_ERROR`(何もしない) |
-| 戻り値が 0・4096 以外かつ読み戻しで状態不変 | error `OS_API_ERROR`、retryable=false |
-| 戻り値 0 または 4096(CIM の「ジョブ開始」)で読み戻しが一致しない / 読み戻し不能 | unknown `VERIFICATION_FAILED`、retryable=false |
-| 戻り値が 0 以外でも読み戻しが要求状態 | success / verified |
-| 呼び出し中の例外 | unknown `OS_API_ERROR`(例外文は返さない) |
-| 開始後のタイムアウト・取消 | unknown(executor)。ロック・スロット・電源ゲートは OS 呼び出しの完了まで保持 |
+| 戻り値 0 だが読み戻しが一致しない / 読み戻し不能 | unknown `VERIFICATION_FAILED`、retryable=false。以後の変更を拒否 |
+| 戻り値が 0 以外(4096 を含む。読み戻しの結果を問わない) | unknown `VERIFICATION_FAILED`、retryable=false。以後の変更を拒否(「Windows が拒否した」とは断定しない) |
+| 呼び出し中の例外 | unknown `OS_API_ERROR`(例外文は返さない)。以後の変更を拒否 |
+| 開始後のタイムアウト・取消 | unknown(executor)。ロック・スロット・電源ゲートは OS 呼び出しの完了まで保持。以後の変更を拒否 |
+| 以前の変更が未確定 | error `TARGET_PROTECTED`、`blocked_reason: previous_change_unconfirmed`(何もしない。Sysacta の再起動で解除) |
 
 監査: pending を永続化してから変更する。記録する引数は `enabled` と解決済みの `target`(canonical ID)だけ。拒否理由・IP・名前・接続元(既存の監査接続元を除く)・生の WMI 例外は残さない。
 
@@ -163,7 +166,7 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 
 | 層 | 内容 |
 |---|---|
-| Core(`NetworkToolTests` / `NetworkSetAdapterEnabledToolTests`、フェイク) | 4 ツールの既定・schema・監査引数・タイムアウト、厳格な引数(予約語・空・前後空白・null・型不正・配列・未知引数・制御文字・過長・大文字 ID・名前・番号・IP)で OS 呼び出し 0、未許可・無効・失効、昇格なしで非公開。一覧の種別・状態・速度・アドレス(スコープ ID 除去、16 件の切り詰め、使えない DAD 状態の除外)、未識別(空・重複 GUID)、切り詰め・部分失敗、無効なアダプターと別名のカテゴリ分離。状態の既定経路(複数・不完全なら null・空との区別)と接続レベル。通信量の差分・単調時間・ゼロ・64 bit 境界・128 bit 演算・減少・消失・追加・LUID/Index/状態の変化・変更世代・2 回目の失敗・経過時間不正・キャンセル・上限。変更の verified、no-op、IP Helper に無い対象の有効化、戻り値エラー・読み戻し不一致・例外・読み戻し不能、25 通りの拒否(いずれも OS 呼び出し 0)、有効化の拒否、接続元アドレスによらない判定、別 NIC の同時変更の直列化と待機後の再判定、別名の固定、待機中の失効、pending 監査失敗、電源遷移、ハング中のロック保持と変更世代、開始前の取消 |
+| Core(`NetworkToolTests` / `NetworkSetAdapterEnabledToolTests`、フェイク) | 4 ツールの既定・schema・監査引数・タイムアウト、厳格な引数(予約語・空・前後空白・null・型不正・配列・未知引数・制御文字・過長・大文字 ID・名前・番号・IP)で OS 呼び出し 0、未許可・無効・失効、昇格なしで非公開。一覧の種別・状態・速度・アドレス(スコープ ID 除去、16 件の切り詰め、使えない DAD 状態の除外)、未識別(空・重複 GUID)、切り詰め・部分失敗、無効なアダプターと別名のカテゴリ分離。状態の既定経路(複数・不完全なら null・空との区別)と接続レベル。通信量の差分・単調時間・ゼロ・64 bit 境界・128 bit 演算・減少・消失・追加・LUID/Index/状態の変化・変更世代・2 回目の失敗・経過時間不正・キャンセル・上限。変更の verified、no-op、IP Helper に無い対象の有効化、未確定の 6 通り(未知の戻り値で状態不変・要求状態、4096、読み戻し不一致・例外・読み戻し不能。すべて unknown で以後の変更を OS 呼び出しなしで拒否)と確定後は拒否しないこと、36 通りの拒否(プロバイダー準備中のリンク・LUID・アドレス・経路・積層の変化と各表の失敗・切り詰めを含む。いずれも OS 呼び出し 0)、インターフェース表の切り詰めと完全な経路表を組み合わせた状態、有効化の拒否、接続元アドレスによらない判定、別 NIC の同時変更の直列化と待機後の再判定、別名の固定、待機中の失効、pending 監査失敗、電源遷移、ハング中のロック保持と変更世代、開始前の取消 |
 | MCP(`NetworkServerTests` / `NetworkSetServerTests`) | 新規 DB の既定(読み取り On・変更 Off)、既存 DB への追加は無効・既存クライアントに未付与、未付与・無効・昇格なしの拒否、偽の Forwarded / X-Forwarded-For / X-Real-IP で保護が外れないこと、監査に `enabled` と `target` だけ、合成の秘密・IP・名前・拒否理由が DB/WAL/CSV/JSON に残らないこと |
 | Windows(`WindowsNetworkTests`) | 構造体のサイズ・オフセット、SOCKADDR_INET の変換、実機の表が完全に読めループバックが識別されること、実際の 1 秒窓の測定、プロバイダーの読み取り(メソッドは呼ばない)、接続レベルの読み取り。**有効化・無効化・切断・経路変更は一切行わない** |
 | App(`DevicesViewModelTests`) | ネットワーク項目の表示(種別・状態・速度・アドレス・拒否理由)、見つからない別名の保持 |
@@ -172,6 +175,7 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 
 - 独立コードレビュー(2026-11-29、サブエージェント、読み取り専用): 重大 0。重要 4 件(再有効化の経路が無効化中の IP Helper の値に依存、戻り値 4096 の扱い、WMI 列挙のタイムアウトが半同期でないため効かない、文書未更新)と軽微 4 件(重複 GUID、不在アダプターの一覧表示、測定窓のずれ、拒否された開始でも変更世代が進む)、テストの弱点(待機の確認、Windows の測定テストの検査不足、未検証の分岐)をすべて修正または文書化した(窓のずれは文書化のみ)。
 - 独立セキュリティレビュー(2026-11-29、サブエージェント、読み取り専用): 重大・高 0。中 2 件(モバイル ホットスポット/Wi-Fi Direct が稼働中の Wi-Fi の無効化、実機確認と進捗の記録不足)、低 5 件(判定と呼び出しの間隔、空の表を完全とみなす、有効化による経路変化、読み戻しの長さ、一覧の可否表示)。中 2 件と低の 1・2・4 を修正、低 5 は一覧で「不在」の場合に `information_incomplete` を返すよう修正、低 3 は残存リスクとして受容(仕様どおり既定 Off・管理者のみ・自動で戻さない)。
+- PR #23 のレビュー(2026-11-29、中 2・低 2)に対応: 4 表をプロバイダー列挙の後に読む、完了を確認できない変更は unknown にして以後の変更を拒否、WMI 列挙を上限・取消で直ちに打ち切り全経路で解放、`network_get_status` に `interfaces_unavailable_reason`。WMI 列挙の解放経路は WMI をフェイクに差し替えられないため自動テストなし(コードレビューで確認)。
 - 2026-11-29 Linux/WSL: `dotnet build Sysacta.sln -c Release` 警告・エラー 0、`dotnet test` 成功(Windows 専用はスキップ)。Infrastructure の既存テスト `AuditCapacityTests.Concurrent_writes_...` が全体並列実行時に 1 回失敗し、単独では 2 回成功(Phase 2B の変更はない。負荷による既存の不安定さ)。
 
 ## 仕様との差分
@@ -188,9 +192,10 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 
 ## 残存リスク
 
+- WMI の `InvokeMethod` にはタイムアウトを付けていない。Windows 内で戻らない場合、ロックとスロットはプロセスの再起動まで保持される(実完了まで保持する方針どおりで、安全側)。
 - 判定と OS 呼び出しの間の外部変更(ケーブル接続、他のソフトウェア)は排除できない。
 - ドライバーが報告する状態・フラグが誤っている場合、種別や未使用の判定も誤り得る。
 - 有効化は経路・VPN・既定ゲートウェイの選択を変え得る(接続の継続を保証しない)。
-- MSFT_NetAdapter の Enable/Disable の公式な戻り値の契約を確認できていない(読み戻しで補っている)。
+- MSFT_NetAdapter の Enable/Disable の公式な戻り値・完了の契約は文書化されていない。戻り値 0 で返った後も Windows 内で処理が続く実装なら、verified の後に状態が動く可能性は残る(読み戻しで要求状態を確認した後なので、向きは要求どおり)。確定できない結果の後は以後の変更を拒否する。
 - 一覧・状態の IP アドレスは認可されたクライアントに返る(ネットワーク状態の正当な結果)。監査・診断ログには残さない。
 - 同一ユーザー権限のローカルプロセスによる改ざん(既存の前提どおり対象外)。

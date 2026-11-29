@@ -18,11 +18,12 @@ public sealed class NetworkGetTrafficArgs
 
 public sealed record NetworkStatusData(
     DateTimeOffset MeasuredAt,
-    [property: Description("Identified adapters.")] int AdapterCount,
-    [property: Description("Adapters whose operational state is up (loopback excluded).")] IReadOnlyList<string> UpAdapterIds,
-    [property: Description("Adapters that have an IPv4 default route (0.0.0.0/0), all of them; null when the routes could not be read completely.")] IReadOnlyList<string>? Ipv4DefaultRouteAdapterIds,
-    [property: Description("Adapters that have an IPv6 default route (::/0), all of them; null when the routes could not be read completely.")] IReadOnlyList<string>? Ipv6DefaultRouteAdapterIds,
-    [property: Description("Default routes on interfaces without an id (not listed above).")] int UnidentifiedDefaultRouteCount,
+    [property: Description("Identified adapters (a partial count when interfaces_unavailable_reason is set).")] int AdapterCount,
+    [property: Description("Adapters whose operational state is up (loopback excluded); partial when interfaces_unavailable_reason is set.")] IReadOnlyList<string> UpAdapterIds,
+    [property: Description("Set (truncated) when the interface table was not read completely: the adapter fields are partial and default routes on unread interfaces count as unidentified. Null when complete.")] UnavailableReason? InterfacesUnavailableReason,
+    [property: Description("Adapters that have an IPv4 default route (0.0.0.0/0); all of them when interfaces_unavailable_reason is null; null when the routes could not be read completely.")] IReadOnlyList<string>? Ipv4DefaultRouteAdapterIds,
+    [property: Description("Adapters that have an IPv6 default route (::/0); all of them when interfaces_unavailable_reason is null; null when the routes could not be read completely.")] IReadOnlyList<string>? Ipv6DefaultRouteAdapterIds,
+    [property: Description("Default routes on interfaces without an id or not in the interfaces read (not listed above).")] int UnidentifiedDefaultRouteCount,
     UnavailableReason? RoutesUnavailableReason,
     [property: Description("Windows' own connectivity observation (NCSI) for the internet connection profile. Sysacta sends no probe; this is not a reachability test.")] NetworkConnectivityLevel? OsConnectivity,
     UnavailableReason? OsConnectivityUnavailableReason,
@@ -31,7 +32,7 @@ public sealed record NetworkStatusData(
 public sealed class NetworkGetStatusTool(INetworkPlatform platform, TimeProvider time) : SysactaTool<NetworkNoArgs, NetworkStatusData>
 {
     public override ToolDescriptor Descriptor { get; } = new("network_get_status", ToolCategories.Network, "Get network status",
-        "Summarizes the network state reported by Windows: adapters that are up, every adapter holding an IPv4/IPv6 default route (several may), and Windows' own connectivity level (NCSI). Sysacta sends no traffic to any host; the actual path of internet traffic and reachability are not asserted. No routing table, gateways or remote endpoints are returned. Missing values are null with a reason.",
+        "Summarizes the network state reported by Windows: adapters that are up, every adapter holding an IPv4/IPv6 default route (several may), and Windows' own connectivity level (NCSI). Sysacta sends no traffic to any host; the actual path of internet traffic and reachability are not asserted. No routing table, gateways or remote endpoints are returned. Missing values are null with a reason; a truncated adapter table is reported in interfaces_unavailable_reason.",
         DefaultPolicy.On, true, []);
 
     protected override Task<ToolOutcome<NetworkStatusData>> ExecuteAsync(NetworkNoArgs args, ToolExecution execution, CancellationToken cancellationToken)
@@ -62,6 +63,7 @@ public sealed class NetworkGetStatusTool(INetworkPlatform platform, TimeProvider
             time.GetUtcNow(),
             set.Adapters.Count,
             [.. set.Adapters.Where(a => a.OperState == NetworkOperState.Up && a.Kind != NetworkAdapterKind.Loopback).Select(a => a.Id)],
+            snapshot.Interfaces.Problem,
             Ids(AddressFamily.InterNetwork),
             Ids(AddressFamily.InterNetworkV6),
             defaults.Count(r => !byLuid.ContainsKey(r.Luid)),

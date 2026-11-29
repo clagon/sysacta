@@ -59,10 +59,15 @@ public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDev
             throw new ToolFailureException(ErrorCodes.AdminRequired, "Changing a network adapter requires Sysacta to be started as administrator by the local user.");
         }
 
+        // An earlier change may still be running inside Windows: refuse before any provider work, including a no-op.
+        if (changes.HasUnconfirmedChange)
+        {
+            const NetworkChangeBlock unconfirmed = NetworkChangeBlock.PreviousChangeUnconfirmed;
+            return Task.FromResult(ToolOutcome.Error(new NetworkSetAdapterEnabledData(target.Id, args.Enabled, NetworkAdminState.Unknown, NetworkAdminState.Unknown, false, unconfirmed),
+                ErrorCodes.TargetProtected, RefusalMessage(unconfirmed)));
+        }
+
         // Every check below runs under the lock, after waiting, immediately before the start point.
-        var snapshot = platform.ReadSnapshot();
-        var set = NetworkAdapters.Identify(snapshot.Interfaces);
-        var adapter = set.Find(target.Id);
         using var handle = platform.OpenProviderAdapter(guid, cancellationToken) ?? throw (target.ByAlias
             ? new ToolFailureException(ErrorCodes.DeviceDisconnected, "The network adapter registered under this alias is not present.")
             : new ToolFailureException(ErrorCodes.TargetNotFound, "The specified network adapter was not found. Use network_list_adapters for ids."));
@@ -80,66 +85,74 @@ public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDev
             return Task.FromResult(new ToolOutcome<NetworkSetAdapterEnabledData>(Data(previous, false), Verification.Verified));
         }
 
-        // Two interface rows with this GUID: never treat the adapter as "not listed".
-        var block = snapshot.Interfaces.Rows.Count(r => !r.FilterInterface && r.InterfaceGuid == guid) > 1 ? NetworkChangeBlock.IdentityMismatch
-            : !args.Enabled && adapter is not null ? NetworkGuard.Check(adapter, false, set, snapshot) ?? NetworkGuard.CheckProvider(handle.Adapter, adapter, false, snapshot)
-            : NetworkGuard.CheckProvider(handle.Adapter, adapter, args.Enabled, snapshot);
-        if (block is { } reason)
+        // The rules are judged on a full snapshot read after the provider instance was prepared (the enumeration can take
+        // seconds), so no table older than the provider read is used. The same provider instance is compared with both
+        // snapshots, so the target stays the same object. The four tables are not read atomically; a change made outside
+        // Sysacta between this read and the call cannot be excluded.
+        NetworkChangeBlock? Judge(NetworkSnapshot snapshot)
+        {
+            // Two interface rows with this GUID: never treat the adapter as "not listed".
+            if (snapshot.Interfaces.Rows.Count(r => !r.FilterInterface && r.InterfaceGuid == guid) > 1)
+            {
+                return NetworkChangeBlock.IdentityMismatch;
+            }
+
+            var set = NetworkAdapters.Identify(snapshot.Interfaces);
+            var adapter = set.Find(target.Id);
+            return !args.Enabled && adapter is not null
+                ? NetworkGuard.Check(adapter, false, set, snapshot) ?? NetworkGuard.CheckProvider(handle.Adapter, adapter, false, snapshot)
+                : NetworkGuard.CheckProvider(handle.Adapter, adapter, args.Enabled, snapshot);
+        }
+
+        if (Judge(platform.ReadSnapshot()) is { } reason)
         {
             return Task.FromResult(ToolOutcome.Error(Data(previous, false, reason),
                 reason == NetworkChangeBlock.Unsupported ? ErrorCodes.NotSupported : ErrorCodes.TargetProtected,
                 RefusalMessage(reason)));
         }
 
-        // The provider enumeration can take seconds: read the interface table again and judge the same object once more
-        // immediately before the start point (a link that came up meanwhile refuses the change).
-        if (!args.Enabled && adapter is not null)
-        {
-            var fresh = snapshot with { Interfaces = platform.ReadInterfaces() };
-            var freshSet = NetworkAdapters.Identify(fresh.Interfaces);
-            var again = freshSet.Find(target.Id) is { } now && now.Row.Luid == adapter.Row.Luid && now.Row.Index == adapter.Row.Index
-                ? NetworkGuard.Check(now, false, freshSet, fresh)
-                : NetworkChangeBlock.IdentityMismatch;
-            if (again is { } late)
-            {
-                return Task.FromResult(ToolOutcome.Error(Data(previous, false, late),
-                    late == NetworkChangeBlock.Unsupported ? ErrorCodes.NotSupported : ErrorCodes.TargetProtected,
-                    RefusalMessage(late)));
-            }
-        }
-
         cancellationToken.ThrowIfCancellationRequested();
         execution.BeginSideEffect();
         using (changes.Begin())
         {
-            uint result;
+            // MSFT_NetAdapter.Enable/Disable document no return codes, no job and no completion contract
+            // (docs/phase-2b-progress.md). Only 0 together with the requested state read back is a confirmed change;
+            // everything else may still be in progress inside Windows, so it is unknown and later changes are refused.
+            var confirmed = false;
             try
             {
-                result = handle.Invoke(args.Enabled);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
-            {
-                throw new ToolOutcomeUnknownException(ErrorCodes.OsApiError, "The adapter state change failed; whether it was applied is unknown. Check the adapter in Windows Settings.");
-            }
+                uint result;
+                try
+                {
+                    result = handle.Invoke(args.Enabled);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    throw new ToolOutcomeUnknownException(ErrorCodes.OsApiError, "The adapter state change failed; whether it was applied is unknown. Check the adapter in Windows Settings. " + Quarantined);
+                }
 
-            var current = ReadBack(guid, args.Enabled, cancellationToken);
-            var wanted = args.Enabled ? NetworkAdminState.Enabled : NetworkAdminState.Disabled;
-            if (current == wanted)
-            {
-                return Task.FromResult(new ToolOutcome<NetworkSetAdapterEnabledData>(Data(current, true), Verification.Verified));
-            }
+                var current = ReadBack(guid, args.Enabled, cancellationToken);
+                if (result == 0 && current == (args.Enabled ? NetworkAdminState.Enabled : NetworkAdminState.Disabled))
+                {
+                    confirmed = true;
+                    return Task.FromResult(new ToolOutcome<NetworkSetAdapterEnabledData>(Data(current, true), Verification.Verified));
+                }
 
-            // 4096 is the CIM "job started" value: still running, not a refusal. Other non-zero values with the state read
-            // back unchanged are refusals (the method's return codes are not documented beyond the class page).
-            if (current == previous && result is not (0 or 4096))
-            {
-                return Task.FromResult(ToolOutcome.Error(Data(current, false), ErrorCodes.OsApiError, "Windows refused the change; the administrative state is unchanged."));
+                return Task.FromResult(ToolOutcome.Unknown(Data(current, false), ErrorCodes.VerificationFailed, result == 0
+                    ? "The administrative state did not reach the requested value in time; the change may still be in progress. Do not retry; read the adapters again. " + Quarantined
+                    : "Windows returned an undocumented result; whether the change was applied or is still in progress is unknown. Do not retry; read the adapters again. " + Quarantined));
             }
-
-            return Task.FromResult(ToolOutcome.Unknown(Data(current, false), ErrorCodes.VerificationFailed,
-                "The administrative state did not reach the requested value in time. Do not retry automatically; read the adapters again."));
+            finally
+            {
+                if (!confirmed)
+                {
+                    changes.MarkUnconfirmed();
+                }
+            }
         }
     }
+
+    private const string Quarantined = "Further adapter changes are refused until Sysacta is restarted.";
 
     /// <summary>Reads the provider state until it matches or the bounded attempts end. Unknown when it cannot be read.</summary>
     private NetworkAdminState ReadBack(Guid guid, bool enabled, CancellationToken cancellationToken)
@@ -182,6 +195,7 @@ public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDev
         NetworkChangeBlock.RouteInUse => "Refused (route_in_use): a route uses the adapter. Nothing was changed.",
         NetworkChangeBlock.DependencyPresent => "Refused (dependency_present): another interface is stacked with the adapter. Nothing was changed.",
         NetworkChangeBlock.InformationIncomplete => "Refused (information_incomplete): the adapter's use could not be ruled out from complete OS information. Nothing was changed.",
+        NetworkChangeBlock.PreviousChangeUnconfirmed => "Refused (previous_change_unconfirmed): an earlier adapter change could not be confirmed as completed; restart Sysacta after checking the adapters in Windows Settings. Nothing was changed.",
         _ => "Refused (identity_mismatch): the adapter could not be identified consistently. Nothing was changed.",
     };
 

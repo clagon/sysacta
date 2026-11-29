@@ -162,32 +162,64 @@ public partial class NetworkToolTests
         Assert.Single(s.N.Invocations);
     }
 
-    [Fact]
-    public async Task Provider_errors_after_the_start_point_are_errors_only_when_the_state_is_known_unchanged()
+    public static TheoryData<string, string> Unconfirmed => new()
+    {
+        { "undocumented-result-unchanged", ErrorCodes.VerificationFailed }, // never "Windows refused": the codes are undocumented
+        { "undocumented-result-applied", ErrorCodes.VerificationFailed }, // the requested state alone is not completion
+        { "job-started", ErrorCodes.VerificationFailed }, // 4096: may still be running inside Windows
+        { "accepted-not-applied", ErrorCodes.VerificationFailed },
+        { "throws", ErrorCodes.OsApiError },
+        { "read-back-failed", ErrorCodes.VerificationFailed },
+    };
+
+    [Theory]
+    [MemberData(nameof(Unconfirmed))]
+    public async Task A_change_not_confirmed_as_completed_is_unknown_and_blocks_later_changes_until_restart(string scenario, string code)
     {
         var s = Create();
-        s.N.InvokeResult = 5;
+        switch (scenario)
+        {
+            case "undocumented-result-unchanged": s.N.InvokeResult = 5; break;
+            case "undocumented-result-applied": s.N.InvokeResult = 1; s.N.DuringInvoke = () => s.N.SetProviderState(SpareGuid, 3); break;
+            case "job-started": s.N.InvokeResult = 4096; break;
+            case "accepted-not-applied": s.N.ApplyOnInvoke = false; break;
+            case "throws": s.N.InvokeThrows = new InvalidOperationException(@"WMI failure at C:\secret\path"); break;
+            case "read-back-failed": s.N.DuringInvoke = () => s.N.ProviderFails = true; break;
+        }
+
         var r = await Set(s, Spare, false);
-        Assert.Equal((ToolStatus.Error, ErrorCodes.OsApiError, false), (r.Status, r.Error?.Code, r.Error?.Retryable));
-        Assert.Equal("enabled", Str(Data(r)["current_admin_state"]));
-
-        s.N.InvokeResult = 0;
-        s.N.ApplyOnInvoke = false; // accepted, but the state never changes within the bounded read-back
-        r = await Set(s, Spare, false);
-        Assert.Equal((ToolStatus.Unknown, ErrorCodes.VerificationFailed, false), (r.Status, r.Error?.Code, r.Error?.Retryable));
-
-        s.N.InvokeThrows = new InvalidOperationException(@"WMI failure at C:\secret\path");
-        r = await Set(s, Spare, false);
-        Assert.Equal((ToolStatus.Unknown, ErrorCodes.OsApiError), (r.Status, r.Error?.Code));
+        Assert.Equal((ToolStatus.Unknown, code, false), (r.Status, r.Error?.Code, r.Error?.Retryable));
+        Assert.Contains("restarted", r.Error!.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("secret", JsonSerializer.Serialize(r), StringComparison.Ordinal);
-
-        s.N.InvokeThrows = null;
-        s.N.ApplyOnInvoke = true;
-        s.N.DuringInvoke = () => s.N.ProviderFails = true; // read-back impossible
-        r = await Set(s, Spare, false);
-        Assert.Equal(ToolStatus.Unknown, r.Status);
-        Assert.Equal(4, s.N.Invocations.Count); // one call per request, never retried
         Assert.Contains(s.H.Audit.Events, e => e.RequestId == r.RequestId && e.Outcome == AuditOutcome.Unknown);
+        Assert.True(s.Changes.HasUnconfirmedChange);
+        Assert.Single(s.N.Invocations); // never retried
+
+        // Later changes of any adapter are refused without calling Windows (the earlier change may still be running).
+        s.N.InvokeResult = 0;
+        s.N.InvokeThrows = null;
+        s.N.DuringInvoke = null;
+        s.N.ProviderFails = false;
+        s.N.ApplyOnInvoke = true;
+        s.N.SetProviderState(SpareGuid, 3);
+        r = await Set(s, Spare, true);
+        Assert.Equal((ToolStatus.Error, ErrorCodes.TargetProtected, "previous_change_unconfirmed"), (r.Status, r.Error?.Code, Str(Data(r)["blocked_reason"])));
+        Assert.Single(s.N.Invocations);
+
+        // Even a request for the current state (a no-op) is refused, before any provider work.
+        r = await Set(s, Spare, false);
+        Assert.Equal("previous_change_unconfirmed", Str(Data(r)["blocked_reason"]));
+        Assert.Single(s.N.Invocations);
+    }
+
+    [Fact]
+    public async Task A_confirmed_change_does_not_block_later_changes()
+    {
+        var s = Create();
+        Assert.True((await Set(s, Spare, false)).IsSuccess);
+        Assert.True((await Set(s, Spare, true)).IsSuccess);
+        Assert.False(s.Changes.HasUnconfirmedChange);
+        Assert.Equal(2, s.N.Invocations.Count);
     }
 
     // ---- network_set_adapter_enabled: path protection -------------------------------------------------------------------
@@ -223,6 +255,13 @@ public partial class NetworkToolTests
         { "routes-empty", ErrorCodes.TargetProtected, "information_incomplete" },
         { "link-came-up", ErrorCodes.TargetProtected, "active_adapter" },
         { "luid-changed-late", ErrorCodes.TargetProtected, "identity_mismatch" },
+        { "address-added-late", ErrorCodes.TargetProtected, "address_assigned" },
+        { "route-added-late", ErrorCodes.TargetProtected, "route_in_use" },
+        { "stack-added-late", ErrorCodes.TargetProtected, "dependency_present" },
+        { "addresses-failed-late", ErrorCodes.TargetProtected, "information_incomplete" },
+        { "routes-truncated-late", ErrorCodes.TargetProtected, "information_incomplete" },
+        { "stack-failed-late", ErrorCodes.TargetProtected, "information_incomplete" },
+        { "interfaces-failed-late", ErrorCodes.TargetProtected, "information_incomplete" },
     };
 
     [Theory]
@@ -275,10 +314,17 @@ public partial class NetworkToolTests
             case "no-connector": s.N.Update(SpareGuid, r => r with { ConnectorPresent = false }); break;
             case "addresses-empty": s.N.Addresses.Clear(); break;
             case "routes-empty": s.N.Routes.Clear(); break;
-            // The link comes up (or the interface is re-created) while the provider is enumerated: the re-read just
-            // before the start point refuses.
-            case "link-came-up": s.N.OnInterfaceRead = i => { if (i == 1) s.N.Update(SpareGuid, r => r with { OperStatus = 1, MediaConnectState = 1 }); }; break;
-            case "luid-changed-late": s.N.OnInterfaceRead = i => { if (i == 1) s.N.Update(SpareGuid, r => r with { Luid = 0x2002 }); }; break;
+            // Each change happens while the provider instance is prepared (it can take seconds): the snapshot judged is
+            // read after it, so all four tables are fresh.
+            case "link-came-up": s.N.OnProviderOpen = () => s.N.Update(SpareGuid, r => r with { OperStatus = 1, MediaConnectState = 1 }); break;
+            case "luid-changed-late": s.N.OnProviderOpen = () => s.N.Update(SpareGuid, r => r with { Luid = 0x2002 }); break;
+            case "address-added-late": s.N.OnProviderOpen = () => s.N.Addresses.Add(new(0x2000, IPAddress.Parse("fe80::2%12"), 64, 1)); break;
+            case "route-added-late": s.N.OnProviderOpen = () => s.N.Routes.Add(new(0x2000, AddressFamily.InterNetwork, 24)); break;
+            case "stack-added-late": s.N.OnProviderOpen = () => { s.N.Stack.Add(new(44, 16)); s.N.Interfaces.Add(Row(Guid.NewGuid(), 0xC400, 44, 6, 0, "Bridge", 2, 2, false)); }; break;
+            case "addresses-failed-late": s.N.OnProviderOpen = () => s.N.AddressesProblem = UnavailableReason.Unavailable; break;
+            case "routes-truncated-late": s.N.OnProviderOpen = () => s.N.RoutesProblem = UnavailableReason.Truncated; break;
+            case "stack-failed-late": s.N.OnProviderOpen = () => s.N.StackProblem = UnavailableReason.Unavailable; break;
+            case "interfaces-failed-late": s.N.OnProviderOpen = () => s.N.InterfacesProblem = UnavailableReason.Unavailable; break;
         }
 
         var r = await Set(s, target, false);
@@ -309,22 +355,6 @@ public partial class NetworkToolTests
         r = await Set(s, Wifi, false); // the hosted interface is down and disconnected with no address
         Assert.Equal((ToolStatus.Success, Verification.Verified), (r.Status, r.Verification));
         Assert.Equal([(WifiGuid, false)], s.N.Invocations);
-    }
-
-    [Fact]
-    public async Task Return_values_never_override_the_read_back_state()
-    {
-        var s = Create();
-        s.N.InvokeResult = 1; // non-zero, yet the provider reports the requested state
-        s.N.DuringInvoke = () => s.N.SetProviderState(SpareGuid, 3);
-        var r = await Set(s, Spare, false);
-        Assert.Equal((ToolStatus.Success, Verification.Verified), (r.Status, r.Verification));
-
-        s.N.DuringInvoke = null;
-        s.N.SetProviderState(SpareGuid, 2);
-        s.N.InvokeResult = 4096; // CIM "job started": the state may still change
-        r = await Set(s, Spare, false);
-        Assert.Equal((ToolStatus.Unknown, ErrorCodes.VerificationFailed), (r.Status, r.Error?.Code));
     }
 
     [Fact]
@@ -373,7 +403,7 @@ public partial class NetworkToolTests
     public async Task A_start_refused_by_authorization_is_not_counted_as_a_Sysacta_change()
     {
         var s = Create();
-        s.N.OnInterfaceRead = i => { if (i == 1) s.H.Update(() => s.H.Store.Revoke("c1")); }; // just before the start point
+        s.N.OnInterfaceRead = _ => s.H.Update(() => s.H.Store.Revoke("c1")); // just before the start point
         var r = await Set(s, Spare, false);
         Assert.Equal(ErrorCodes.PermissionDenied, r.Error?.Code);
         Assert.Empty(s.N.Invocations);
@@ -528,9 +558,11 @@ public partial class NetworkToolTests
         await Task.Delay(100, Ct);
         Assert.False(second.IsCompleted);
         block.Release(10);
-        Assert.Equal("active_adapter", Str(Data(await second.WaitAsync(Bound, Ct))["blocked_reason"]));
+        // The cancelled change was never confirmed, so every later change is refused.
+        Assert.Equal("previous_change_unconfirmed", Str(Data(await second.WaitAsync(Bound, Ct))["blocked_reason"]));
         Assert.Single(s.N.Invocations);
         await WaitUntil(() => s.Changes.Generation % 2 == 0);
+        Assert.True(s.Changes.HasUnconfirmedChange);
     }
 
     [Fact]

@@ -177,6 +177,20 @@ public partial class NetworkToolTests
         s.N.Routes.Clear();
         data = Data(await Call(s, "network_get_status"));
         Assert.Empty(data["ipv4_default_route_adapter_ids"]!.AsArray()); // a real "none", distinct from null
+        Assert.Null(data["interfaces_unavailable_reason"]);
+    }
+
+    [Fact]
+    public async Task Status_marks_adapter_fields_partial_when_the_interface_table_is_truncated_and_the_routes_are_complete()
+    {
+        var s = Create();
+        s.N.InterfacesProblem = UnavailableReason.Truncated; // only the wired and spare rows are read
+        var data = Data(await Call(s, "network_get_status"));
+        Assert.Equal("truncated", Str(data["interfaces_unavailable_reason"]));
+        Assert.Null(data["routes_unavailable_reason"]);
+        Assert.Equal(2, data["adapter_count"]!.GetValue<int>());
+        Assert.Equal([Wired], data["ipv4_default_route_adapter_ids"]!.AsArray().Select(Str));
+        Assert.Equal(1, data["unidentified_default_route_count"]!.GetValue<int>()); // the Wi-Fi default route is not dropped silently
     }
 
     // ---- network_get_traffic --------------------------------------------------------------------------------------------

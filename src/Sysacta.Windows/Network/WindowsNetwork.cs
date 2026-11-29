@@ -117,46 +117,63 @@ public sealed class WindowsNetwork : INetworkPlatform
 
     /// <summary>
     /// The MSFT_NetAdapter instances with this InterfaceGuid (semisynchronous enumeration, so the 5 s timeout applies to
-    /// each step). The query is a constant; the instance is selected here by the
-    /// parsed GUID rather than by building a query from the id.
+    /// each step). The query is a constant; the instance is selected here by the parsed GUID rather than by building a
+    /// query from the id. The enumeration stops at the row limit or on cancellation, and every instance it obtained is
+    /// disposed on every failure path; only the returned matches are owned by the caller.
     /// </summary>
     private static List<(ManagementObject Instance, ProviderAdapter Adapter)> Enumerate(Guid interfaceGuid, CancellationToken cancellationToken) => Guard(() =>
     {
         using var searcher = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\StandardCimv2"), new ObjectQuery(ProviderQuery),
             new System.Management.EnumerationOptions { Timeout = ProviderTimeout, ReturnImmediately = true, Rewindable = false });
         using var collection = searcher.Get();
-        var matches = new List<(ManagementObject, ProviderAdapter)>(1);
-        var count = 0;
-        foreach (var item in collection.Cast<ManagementObject>())
+        List<(ManagementObject, ProviderAdapter)>? matches = new(1);
+        try
         {
-            if (++count > MaxInterfaces || cancellationToken.IsCancellationRequested || item["InterfaceGuid"] is not string text
-                || !Guid.TryParse(text, out var guid) || guid != interfaceGuid)
+            var count = 0;
+            foreach (var item in collection.Cast<ManagementObject>())
             {
-                item.Dispose();
-                continue;
+                var keep = false;
+                try
+                {
+                    if (++count > MaxInterfaces)
+                    {
+                        throw new ToolFailureException(ErrorCodes.OsApiError, "Too many network adapter instances to identify the adapter safely.");
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (item["InterfaceGuid"] is string text && Guid.TryParse(text, out var guid) && guid == interfaceGuid)
+                    {
+                        matches.Add((item, new ProviderAdapter(
+                            guid,
+                            item["NetLuid"] is ulong luid ? luid : 0,
+                            item["InterfaceIndex"] is uint index ? index : 0,
+                            item["State"] is uint state ? state : 0,
+                            item["HardwareInterface"] is true,
+                            item["Virtual"] is not false,
+                            item["Hidden"] is not false,
+                            item["ConnectorPresent"] is true,
+                            item["NdisPhysicalMedium"] is uint medium ? medium : 0,
+                            item["MediaConnectState"] is uint media ? media : 0)));
+                        keep = true;
+                    }
+                }
+                finally
+                {
+                    if (!keep)
+                    {
+                        item.Dispose();
+                    }
+                }
             }
 
-            matches.Add((item, new ProviderAdapter(
-                guid,
-                item["NetLuid"] is ulong luid ? luid : 0,
-                item["InterfaceIndex"] is uint index ? index : 0,
-                item["State"] is uint state ? state : 0,
-                item["HardwareInterface"] is true,
-                item["Virtual"] is not false,
-                item["Hidden"] is not false,
-                item["ConnectorPresent"] is true,
-                item["NdisPhysicalMedium"] is uint medium ? medium : 0,
-                item["MediaConnectState"] is uint media ? media : 0)));
+            var result = matches;
+            matches = null;
+            return result;
         }
-
-        if (count > MaxInterfaces || cancellationToken.IsCancellationRequested)
+        finally
         {
-            matches.ForEach(m => m.Item1.Dispose());
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new ToolFailureException(ErrorCodes.OsApiError, "Too many network adapter instances to identify the adapter safely.");
+            matches?.ForEach(m => m.Item1.Dispose());
         }
-
-        return matches;
     });
 
     private static T Guard<T>(Func<T> action)

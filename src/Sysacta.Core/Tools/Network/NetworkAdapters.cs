@@ -67,6 +67,8 @@ public enum NetworkChangeBlock
     InformationIncomplete,
     /// <summary>The provider instance and the IP Helper interface do not describe the same adapter consistently.</summary>
     IdentityMismatch,
+    /// <summary>An earlier change of this Sysacta process could not be confirmed as completed; no change until restart.</summary>
+    PreviousChangeUnconfirmed,
 }
 
 /// <summary>An interface with a canonical id: unique non-empty InterfaceGuid, not a filter interface.</summary>

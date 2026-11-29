@@ -53,7 +53,17 @@ public sealed class NetworkChanges
 {
     private long _generation;
 
+    private int _unconfirmed;
+
     public long Generation => Interlocked.Read(ref _generation);
+
+    /// <summary>
+    /// True after an adapter change whose completion could not be confirmed (it may still be running inside Windows):
+    /// network_set_adapter_enabled refuses every further change until Sysacta is restarted.
+    /// </summary>
+    public bool HasUnconfirmedChange => Volatile.Read(ref _unconfirmed) != 0;
+
+    internal void MarkUnconfirmed() => Volatile.Write(ref _unconfirmed, 1);
 
     /// <summary>Marks a change as running until the returned scope is disposed (after the OS call really returned).</summary>
     public IDisposable Begin()
