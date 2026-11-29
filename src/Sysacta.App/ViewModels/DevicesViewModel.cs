@@ -539,6 +539,8 @@ public sealed record DeviceItem(string Id, string Name, string Direction, string
     private static string BlockLabel(NetworkChangeBlock reason) => reason switch
     {
         NetworkChangeBlock.NotElevated => "管理者として起動していません",
+        NetworkChangeBlock.ChangeUnavailable => "このバージョンでは提供していません",
+        NetworkChangeBlock.PreviousChangeUnconfirmed => "以前の切り替えの完了を確認できていません",
         NetworkChangeBlock.Unsupported => "対象外の種類です",
         NetworkChangeBlock.ActiveAdapter => "使用中です",
         NetworkChangeBlock.AddressAssigned => "IP アドレスが割り当てられています",

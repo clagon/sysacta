@@ -218,6 +218,7 @@
 
 ## ネットワーク(Phase 2B)
 
+- **提供範囲**: `network_set_adapter_enabled` は本番で利用不可(`NetworkSetAdapterEnabledTool.Offered = false`)。Enable/Disable の完了の契約が文書化されておらず実機で確かめていないため、通常権限・管理者起動のどちらでも tools/list に出ず、直接呼び出しは `NOT_SUPPORTED`、設定や画面で有効にする経路もない。以下は実装済みの安全判定(テストで維持し、提供を判断するときの前提)。
 - **接続断の防止(最重要)**: `network_set_adapter_enabled`(既定 Off、管理者起動時のみ公開、MCP から昇格しない)は、物理の有線/Wi-Fi だけを対象にし、無効化は「リンク停止・メディア未接続(IP Helper とプロバイダーの両方)、IP アドレスなし(状態・スコープを問わず)、経路なし、フィルター以外との積層なし、Wi-Fi ではホットスポット/Wi-Fi Direct の仮想インターフェースも未使用」を、完全に読めた OS の表から確かめたときだけ許可する。MCP 接続の経路は推定しない: 127.0.0.1 / ::1 の接続はローカルクライアントと Tailscale Serve を区別できず、転送ヘッダーは偽造できるため、接続元アドレス・Host/Origin・Forwarded/X-Forwarded-For は判定に使わない(Mcp.Tests で偽のヘッダーを検査)。結果として、現在の接続・VPN/Tailscale・既定経路・稼働中の NIC・仮想スイッチの上流は無効化できない。force 引数や安全判定を切る設定はない。
 - **対象の誤認防止**: `adapter` は canonical ID(`net-` + InterfaceGuid)か登録済みの別名だけ(予約語・前後の空白・制御文字・65 文字以上を拒否)。別名は解決時に ID へ固定する。WMI は固定クエリで列挙し、GUID が一致する 1 インスタンスにだけ引数なしの `Enable`/`Disable` を呼ぶ(入力からクエリを作らない)。無効化では IP Helper とプロバイダーの LUID・Index の一致を要求し、同じ GUID の行が複数あれば拒否する。
 - **排他と開始点**: 全変更で `network:topology` と `network:adapter:{id}` をロックし、ロック後にプロバイダーを列挙し、その後に 4 つの表をまとめて読んで判定する(列挙より古い表を使わない)。`BeginSideEffect` の直後に OS メソッドを 1 回だけ呼ぶ。戻り値・完了の契約が文書化されていないため、戻り値 0 かつ State の読み戻しが要求状態のときだけ verified。それ以外・開始後の例外・タイムアウトは unknown・再試行なしで、同じプロセスでは以後の変更をすべて拒否する(`previous_change_unconfirmed`、再起動で解除)。電源ゲート・pending 監査・最終認可は executor のまま。

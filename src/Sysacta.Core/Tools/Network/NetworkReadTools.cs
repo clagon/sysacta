@@ -75,20 +75,21 @@ public sealed class NetworkGetStatusTool(INetworkPlatform platform, TimeProvider
     }
 }
 
-public sealed class NetworkListAdaptersTool(INetworkPlatform platform, IDeviceAliases aliases, TimeProvider time) : SysactaTool<NetworkNoArgs, NetworkAdapterListData>
+public sealed class NetworkListAdaptersTool(INetworkPlatform platform, IDeviceAliases aliases, TimeProvider time,
+    bool changeOffered = NetworkSetAdapterEnabledTool.Offered) : SysactaTool<NetworkNoArgs, NetworkAdapterListData>
 {
     public override ToolDescriptor Descriptor { get; } = new("network_list_adapters", ToolCategories.Network, "List network adapters",
         "Lists network adapters (physical and virtual, including loopback, tunnels/VPN and Hyper-V/WSL) in a stable order by id: canonical id, name, aliases, kind (from official interface type/flags), administrative state, operational state, media state, reported link speeds (bit/s, not traffic), usable IPv4/IPv6 unicast addresses with prefix length (at most 16 per family), and why changing the administrative state would be refused. Addresses are OS observations, not proof of reachability. No MAC addresses, SSIDs, DNS suffixes, hardware paths or history. At most 128 adapters.",
         DefaultPolicy.On, true, []);
 
     protected override Task<ToolOutcome<NetworkAdapterListData>> ExecuteAsync(NetworkNoArgs args, ToolExecution execution, CancellationToken cancellationToken) =>
-        Task.FromResult(new ToolOutcome<NetworkAdapterListData>(NetworkAdapters.List(platform, aliases, time.GetUtcNow()), Verification.NotApplicable));
+        Task.FromResult(new ToolOutcome<NetworkAdapterListData>(NetworkAdapters.List(platform, aliases, time.GetUtcNow(), changeOffered), Verification.NotApplicable));
 }
 
 public sealed class NetworkGetTrafficTool(INetworkPlatform platform, IDeviceAliases aliases, NetworkChanges changes, TimeProvider time) : SysactaTool<NetworkGetTrafficArgs, NetworkTrafficData>
 {
     public override ToolDescriptor Descriptor { get; } = new("network_get_traffic", ToolCategories.Network, "Get network traffic",
-        "Measures traffic over a fixed ~1 second window from the OS 64-bit cumulative byte counters, per adapter (one adapter when 'adapter' is given). Directions are from this PC. Returns cumulative totals (bytes), the window's deltas (bytes) and rates in bits per second (floor). A rate is null with a reason when the adapter was added/removed, its runtime identity or state changed, a counter decreased (no wrap correction), or the window was unusable; 0 is a real measurement. Values are never summed across adapters (loopback, VPN and virtual adapters repeat the same traffic). Link speed is not traffic.",
+        "Measures traffic over a fixed ~1 second window from the OS 64-bit cumulative byte counters, per adapter (one adapter when 'adapter' is given). Directions are from this PC. Returns cumulative totals (bytes), the window's deltas (bytes) and rates in bits per second (floor). A rate is null with a reason when the adapter was added/removed, its runtime identity or state changed, a counter decreased (no wrap correction), the window was unusable, or an earlier adapter change could not be confirmed as completed; 0 is a real measurement. Values are never summed across adapters (loopback, VPN and virtual adapters repeat the same traffic). Link speed is not traffic.",
         DefaultPolicy.On, true, []);
 
     protected override ValueTask<ToolTarget> ResolveTargetAsync(NetworkGetTrafficArgs args, CancellationToken cancellationToken)

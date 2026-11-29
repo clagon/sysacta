@@ -27,8 +27,9 @@ public partial class NetworkToolTests
         var n = new FakeNetwork();
         var changes = new NetworkChanges();
         var time = new SteppedTime();
-        var h = new Harness(store => [new NetworkGetStatusTool(n, time), new NetworkListAdaptersTool(n, store, time),
-            new NetworkGetTrafficTool(n, store, changes, time), new NetworkSetAdapterEnabledTool(n, store, changes)], power: gate);
+        // The change tool is offered here only to keep its guard and result logic covered; production does not offer it.
+        var h = new Harness(store => [new NetworkGetStatusTool(n, time), new NetworkListAdaptersTool(n, store, time, changeOffered: true),
+            new NetworkGetTrafficTool(n, store, changes, time), new NetworkSetAdapterEnabledTool(n, store, changes, offered: true)], power: gate);
         var (caller, _) = h.Store.AddClient("c1", All);
         return new Setup(h, n, changes, time, caller);
     }
@@ -253,6 +254,50 @@ public partial class NetworkToolTests
         Assert.Null(wifi["received_bits_per_second"]);
         Assert.Null(wifi["sent_bits_per_second"]);
         Assert.Null(wifi["received_bytes_delta"]);
+    }
+
+    [Theory]
+    [InlineData("before")]
+    [InlineData("during")]
+    public async Task An_unconfirmed_adapter_change_makes_every_later_or_overlapping_window_rateless_but_keeps_the_totals(string when)
+    {
+        var s = Create();
+        Counters(s.N, WiredGuid, 0, 1_000, 1_000, 1_000, 1_000); // a real zero without the flag
+        var data = Data(await Call(s, "network_get_traffic"));
+        Assert.Equal(0, Entry(data, Wired)["received_bits_per_second"]!.GetValue<long>());
+
+        if (when == "before")
+        {
+            s.Changes.MarkUnconfirmed();
+        }
+        else
+        {
+            s.N.OnInterfaceRead += i => { if (i == 3) s.Changes.MarkUnconfirmed(); }; // between the two samples
+        }
+
+        s.N.OnInterfaceRead += i => { if (i >= 2) s.N.Update(WiredGuid, r => r with { InOctets = 2_000 + (ulong)i, OutOctets = 3_000 }); };
+        data = Data(await Call(s, "network_get_traffic"));
+        Assert.All(data["adapters"]!.AsArray(), a =>
+        {
+            Assert.Equal("configuration_changed", Str(a!["rate_unavailable_reason"]));
+            Assert.Null(a["received_bits_per_second"]);
+            Assert.Null(a["received_bytes_delta"]);
+        });
+        Assert.Equal(2_003UL, Entry(data, Wired)["received_bytes_total"]!.GetValue<ulong>());
+    }
+
+    [Fact]
+    public void The_production_change_tool_is_not_offered_whatever_the_elevation()
+    {
+        Assert.False(NetworkSetAdapterEnabledTool.Offered);
+        foreach (var elevated in new[] { true, false })
+        {
+            var n = new FakeNetwork { IsElevated = elevated };
+            var tool = new NetworkSetAdapterEnabledTool(n, new Harness(_ => []).Store, new NetworkChanges());
+            Assert.Equal(ErrorCodes.NotSupported, tool.GetAvailability().ErrorCode);
+            Assert.All(NetworkAdapters.List(n, new Harness(_ => []).Store, DateTimeOffset.UnixEpoch).Adapters,
+                a => Assert.Equal(NetworkChangeBlock.ChangeUnavailable, a.AdminChangeBlockedReason));
+        }
     }
 
     [Theory]

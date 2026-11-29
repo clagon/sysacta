@@ -69,6 +69,8 @@ public enum NetworkChangeBlock
     IdentityMismatch,
     /// <summary>An earlier change of this Sysacta process could not be confirmed as completed; no change until restart.</summary>
     PreviousChangeUnconfirmed,
+    /// <summary>network_set_adapter_enabled is not offered in this version (no confirmed completion contract).</summary>
+    ChangeUnavailable,
 }
 
 /// <summary>An interface with a canonical id: unique non-empty InterfaceGuid, not a filter interface.</summary>
@@ -227,7 +229,7 @@ public static partial class NetworkAdapters
     internal static long? LinkSpeed(NetworkAdapter a, ulong value) =>
         a.MediaState == NetworkMediaState.Connected && value is > 0 and <= long.MaxValue ? (long)value : null;
 
-    public static NetworkAdapterListData List(INetworkPlatform platform, IDeviceAliases aliases, DateTimeOffset now)
+    public static NetworkAdapterListData List(INetworkPlatform platform, IDeviceAliases aliases, DateTimeOffset now, bool changeOffered = NetworkSetAdapterEnabledTool.Offered)
     {
         var snapshot = platform.ReadSnapshot();
         if (snapshot.Interfaces.Problem is { } problem and not UnavailableReason.Truncated)
@@ -257,7 +259,8 @@ public static partial class NetworkAdapters
                 v4.Count > MaxAddressesPerFamily,
                 [.. v6.Take(MaxAddressesPerFamily).Select(Address)],
                 v6.Count > MaxAddressesPerFamily,
-                !elevated ? NetworkChangeBlock.NotElevated
+                !changeOffered ? NetworkChangeBlock.ChangeUnavailable
+                    : !elevated ? NetworkChangeBlock.NotElevated
                     // Not present (unplugged, or possibly disabled): only the provider can tell, at call time.
                     : a.AdminState == NetworkAdminState.Unknown && a.OperState == NetworkOperState.NotPresent ? NetworkChangeBlock.InformationIncomplete
                     : NetworkGuard.Check(a, a.AdminState != NetworkAdminState.Enabled, set, snapshot));

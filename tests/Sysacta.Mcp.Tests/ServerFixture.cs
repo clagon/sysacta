@@ -53,7 +53,7 @@ public sealed class ServerFixture : IAsyncDisposable
     /// <summary>What the authentication layer sees of the store; counts its database calls.</summary>
     public CountingStore Counted { get; }
 
-    private ServerFixture(AuditLimits? limits, bool includeMedia, bool includePower, bool includeSystem, bool includeNotification, bool includeApps, bool includeNetwork)
+    private ServerFixture(AuditLimits? limits, bool includeMedia, bool includePower, bool includeSystem, bool includeNotification, bool includeApps, bool includeNetwork, bool networkChangeOffered = true)
     {
         Database = new SysactaDatabase(Path.Combine(_dir, "sysacta.db"));
         Database.Migrate();
@@ -94,7 +94,7 @@ public sealed class ServerFixture : IAsyncDisposable
             .. includeNotification ? new SysactaTool[] { new NotificationSendTool(Notifications, Time) } : [],
             .. includeApps ? new SysactaTool[] { new AppListAvailableTool(Apps, AppOs), new AppListRunningTool(Apps, AppOs, Managed), new AppLaunchTool(Apps, AppOs, Managed),
                 new AppCloseTool(Apps, AppOs, Managed), new ProcessListRunningTool(Apps, AppOs, Managed), new ProcessTerminateTool(Apps, AppOs, Managed) } : [],
-            .. includeNetwork ? NetworkTools(Network, Store) : [],
+            .. includeNetwork ? NetworkTools(Network, Store, networkChangeOffered) : [],
             Blocking,
         ]);
         Store.SyncTools(registry.All.Select(t => t.Descriptor), "test");
@@ -103,17 +103,18 @@ public sealed class ServerFixture : IAsyncDisposable
         Host = new McpServerHost(Executor, new TokenAuthenticator(Counted, Time), Audit, Time, "test");
     }
 
-    public static SysactaTool[] NetworkTools(FakeNetwork network, AccessStore store)
+    /// <summary><paramref name="changeOffered"/> true keeps the (production-unavailable) change tool's checks covered.</summary>
+    public static SysactaTool[] NetworkTools(FakeNetwork network, AccessStore store, bool changeOffered = true)
     {
         var changes = new NetworkChanges();
         var time = new SteppedTime();
-        return [new NetworkGetStatusTool(network, time), new NetworkListAdaptersTool(network, store, time),
-            new NetworkGetTrafficTool(network, store, changes, time), new NetworkSetAdapterEnabledTool(network, store, changes)];
+        return [new NetworkGetStatusTool(network, time), new NetworkListAdaptersTool(network, store, time, changeOffered),
+            new NetworkGetTrafficTool(network, store, changes, time), new NetworkSetAdapterEnabledTool(network, store, changes, changeOffered)];
     }
 
-    public static async Task<ServerFixture> StartAsync(ServerEndpointOptions? options = null, AuditLimits? limits = null, bool includeMedia = false, bool includePower = false, bool includeSystem = false, bool includeNotification = false, bool includeApps = false, bool includeNetwork = false)
+    public static async Task<ServerFixture> StartAsync(ServerEndpointOptions? options = null, AuditLimits? limits = null, bool includeMedia = false, bool includePower = false, bool includeSystem = false, bool includeNotification = false, bool includeApps = false, bool includeNetwork = false, bool networkChangeOffered = true)
     {
-        var fixture = new ServerFixture(limits, includeMedia, includePower, includeSystem, includeNotification, includeApps, includeNetwork);
+        var fixture = new ServerFixture(limits, includeMedia, includePower, includeSystem, includeNotification, includeApps, includeNetwork, networkChangeOffered);
         await fixture.Host.StartAsync(options ?? new ServerEndpointOptions { Port = 0 }, TestContext.Current.CancellationToken);
         return fixture;
     }

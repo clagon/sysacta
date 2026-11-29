@@ -218,4 +218,5 @@ MCP では `structuredContent` にこの JSON、`content` に同じ JSON テキ�
 - アダプターは `net-` + InterfaceGuid(32 桁小文字 16 進)で識別する。LUID・InterfaceIndex・名前・IP を ID の代わりにしない(Index は無効化→有効化で変わり得る)。対応付けは LUID で行う。
 - OS の表(`GetIfTable2` など)は Windows アダプターが上限付きで読み、生の値と `NetTable<T>`(完全/切り詰め/失敗)を返す。種別・状態の解釈と安全判定は Core(`NetworkAdapters` / `NetworkGuard`)に置き、フェイクでテストする。
 - 通信量は 1 要求内で 2 回読み、`TimeProvider` の単調時計で窓を測る。同一性・状態の変化、カウンターの減少、Sysacta 自身の変更(`NetworkChanges`)が窓に重なれば速度は null と理由。合算しない。
+- 完了を確認する公式の契約がない OS 変更は、実機で契約を確かめるまで `GetAvailability()` で利用不可にする(例: `network_set_adapter_enabled`。テストだけがコンストラクター引数で提供状態にする)。
 - 接続断の恐れがある変更は、経路の推定(接続元アドレス・転送ヘッダー・ループバック)に頼らず、「その対象を通る通信が存在し得ない」ことを完全な OS 情報から確かめたときだけ行う。情報の欠落・切り詰め・不一致は拒否(`TARGET_PROTECTED`)。全変更で `network:topology` を共有ロックし、時間のかかる準備(WMI 列挙)の後に判定用の表をすべて読み直す。完了を確認できない変更は unknown にし、以後の変更を止める。詳細は [Phase 2B 進捗](phase-2b-progress.md)。

@@ -29,8 +29,19 @@ public sealed record NetworkSetAdapterEnabledData(
 /// <see cref="NetworkAdapters.TopologyKey"/> lock, so the checks of one change are never invalidated by another running
 /// change of Sysacta. External changes (cable plugged in, other software) cannot be excluded.
 /// </summary>
-public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDeviceAliases aliases, NetworkChanges changes) : SysactaTool<NetworkSetAdapterEnabledArgs, NetworkSetAdapterEnabledData>
+public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDeviceAliases aliases, NetworkChanges changes,
+    bool offered = NetworkSetAdapterEnabledTool.Offered) : SysactaTool<NetworkSetAdapterEnabledArgs, NetworkSetAdapterEnabledData>
 {
+    /// <summary>
+    /// False: the tool is not offered (hidden from tools/list, every call refused before any OS call). MSFT_NetAdapter
+    /// Enable/Disable document no completion contract, so a change cannot be confirmed as finished; the tool stays
+    /// unavailable until manual test N11 establishes one (docs/phase-2b-progress.md). Only tests pass true, to keep the
+    /// guard and result logic covered. No setting or UI changes this.
+    /// </summary>
+    public const bool Offered = false;
+
+    private const string NotOfferedMessage = "Changing a network adapter is not available in this version of Sysacta.";
+
     private const int ReadBackAttempts = 10;
     private static readonly TimeSpan ReadBackDelay = TimeSpan.FromMilliseconds(300);
     /// <summary>No new read-back starts after this, so the call ends near its 15 s timeout even with slow WMI reads.</summary>
@@ -40,7 +51,9 @@ public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDev
         "DANGEROUS: changes the administrative state of one physical wired or Wi-Fi adapter through MSFT_NetAdapter Enable/Disable and verifies it by reading the state back. Requires Sysacta to be started as administrator. Disabling is allowed only for an adapter that is not in use: link down and media disconnected, no IP address, no route and no stacked interface; active adapters, the adapters of the current connection, loopback, VPN/tunnel (e.g. Tailscale), Hyper-V/WSL and other virtual adapters are refused with blocked_reason. Enabling may change routes and VPN behaviour; connectivity is never guaranteed. Recover from Windows Settings > Network & internet on the PC itself.",
         DefaultPolicy.Off, false, ["enabled"], TimeSpan.FromSeconds(15));
 
-    public override ToolAvailability GetAvailability() => platform.IsElevated
+    public override ToolAvailability GetAvailability() => !offered
+        ? ToolAvailability.Unavailable(ErrorCodes.NotSupported, NotOfferedMessage)
+        : platform.IsElevated
         ? ToolAvailability.Available
         : ToolAvailability.Unavailable(ErrorCodes.AdminRequired, "Changing a network adapter requires Sysacta to be started as administrator by the local user.");
 
@@ -53,6 +66,11 @@ public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDev
     protected override Task<ToolOutcome<NetworkSetAdapterEnabledData>> ExecuteAsync(NetworkSetAdapterEnabledArgs args, ToolExecution execution, CancellationToken cancellationToken)
     {
         var target = (AdapterTarget)execution.Target;
+        if (!offered)
+        {
+            throw new ToolFailureException(ErrorCodes.NotSupported, NotOfferedMessage);
+        }
+
         var guid = NetworkAdapters.ParseId(target.Id) ?? throw new ToolFailureException(ErrorCodes.TargetNotFound, "The specified network adapter was not found.");
         if (!platform.IsElevated)
         {
@@ -196,6 +214,7 @@ public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDev
         NetworkChangeBlock.DependencyPresent => "Refused (dependency_present): another interface is stacked with the adapter. Nothing was changed.",
         NetworkChangeBlock.InformationIncomplete => "Refused (information_incomplete): the adapter's use could not be ruled out from complete OS information. Nothing was changed.",
         NetworkChangeBlock.PreviousChangeUnconfirmed => "Refused (previous_change_unconfirmed): an earlier adapter change could not be confirmed as completed; restart Sysacta after checking the adapters in Windows Settings. Nothing was changed.",
+        NetworkChangeBlock.ChangeUnavailable => "Refused (change_unavailable): changing network adapters is not available in this version. Nothing was changed.",
         _ => "Refused (identity_mismatch): the adapter could not be identified consistently. Nothing was changed.",
     };
 

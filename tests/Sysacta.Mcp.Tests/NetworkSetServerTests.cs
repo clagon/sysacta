@@ -23,6 +23,26 @@ public class NetworkSetServerTests
 
     private static Dictionary<string, object?> Args(string adapter, bool enabled) => new() { ["adapter"] = adapter, ["enabled"] = enabled };
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_production_change_tool_is_unavailable_hidden_and_refused_even_when_enabled_granted_and_elevated(bool elevated)
+    {
+        await using var f = await ServerFixture.StartAsync(includeNetwork: true, networkChangeOffered: false);
+        f.Network.IsElevated = elevated;
+        await Task.Run(() => f.Store.SetToolEnabled(Set, true), Ct);
+        await using (var client = await f.ClientAsync(f.Issue([.. Reads, Set]).Token))
+        {
+            Assert.DoesNotContain(await client.ListToolsAsync(cancellationToken: Ct), t => t.Name == Set);
+            Assert.Equal(ErrorCodes.NotSupported, Code(await client.CallToolAsync(Set, Args(Spare, false), cancellationToken: Ct)));
+            Assert.Equal(ErrorCodes.NotSupported, Code(await client.CallToolAsync(Set, Args(Spare, true), cancellationToken: Ct)));
+            var list = Structured(await client.CallToolAsync("network_list_adapters", cancellationToken: Ct)).GetProperty("data").GetProperty("adapters");
+            Assert.All(list.EnumerateArray(), a => Assert.Equal("change_unavailable", a.GetProperty("admin_change_blocked_reason").GetString()));
+        }
+
+        Assert.Empty(f.Network.Invocations);
+    }
+
     [Fact]
     public async Task The_change_is_off_in_a_new_database_hidden_until_enabled_and_refused_without_a_grant()
     {

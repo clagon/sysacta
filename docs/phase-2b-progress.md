@@ -7,11 +7,21 @@
 | 項目 | 状態 |
 |---|---|
 | 実装 | 完了(読み取り 3 ツール + デバイス画面、管理状態の変更を別コミット) |
+| 提供範囲 | **`network_set_adapter_enabled` は本番で利用不可**(PR レビュー対応、下の「提供範囲」)。読み取り 3 ツールと別名管理は提供する |
 | Linux/WSL の Release build / test | 成功(警告・エラー 0)。Windows 専用テストはスキップ、App.Tests は対象外 |
 | Windows CI(build / test / smoke) | PR で確認する(下の「検証結果」に追記) |
 | 実機での読み取り(一覧・状態・通信量) | 未確認 |
 | 実機での有効化・無効化 | 未確認(利用者の個別承認・未使用の予備物理 NIC・独立した復旧経路がそろっていないため実施していない) |
 | 管理者起動での動作 | 未確認 |
+
+## 提供範囲(PR レビュー対応、2026-11-29)
+
+MSFT_NetAdapter の Enable / Disable には完了の契約が文書化されていない(下の「未確認の公式契約と完了の扱い」)。戻り値 0 と読み戻しの一致を確認しても、Windows 内で処理が続いている可能性を排除できず、unknown 後の隔離もプロセス内だけ(再起動で消える)である。既定 Off は利用者が有効にできるので、未検証の機能を出さないこととは違う。そこで、手動確認 N11 で完了の扱い・権限・対象の再識別・復旧を確かめて安全な契約を確立するまで、本番の `network_set_adapter_enabled` は **利用不可(capability unavailable)** とする:
+
+- `NetworkSetAdapterEnabledTool.Offered = false`(定数)。`GetAvailability()` は通常権限・管理者起動のどちらでも `NOT_SUPPORTED` の利用不可を返すので、tools/list に出ず、直接の tools/call も executor の可用性検査で拒否される。ツール本体も最初に同じ理由で拒否し、OS には一切触れない。
+- 設定・管理画面・ツール画面から有効にする経路はない(ツール画面では利用不可として表示される)。テストだけがコンストラクター引数で提供状態にし、ガードと結果契約のテストを将来の検証のために維持する。
+- 一覧の `admin_change_blocked_reason` はすべて `change_unavailable`。デバイス画面は「このバージョンでは提供していません」と表示する。
+- 実装・安全判定・結果契約・テストは残す。N11 は利用者の個別承認・安全な予備 NIC・ローカル復旧手段がそろった場合だけ行い、未実施のまま Phase 3 の残課題とする。
 
 ## 技術調査と API の採否(2026-11-29)
 
@@ -129,7 +139,7 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 
 - `network_list_adapters`: `measured_at`、`adapters[]`(`id`、`name`(エイリアス名を `UntrustedText` で検証、パス・URI に見えるものは null)、`aliases`、`kind`、`admin_state`、`oper_state`、`media_state`、`transmit_link_speed_bps` / `receive_link_speed_bps`(null 可)、`ipv4_addresses` / `ipv6_addresses`(各 16 件まで、`address`(スコープ ID なし)・`prefix_length`・`scope` = loopback/link_local/unicast、使用可能(preferred/deprecated)なものだけ)、`ipv4_truncated` / `ipv6_truncated`、`admin_change_blocked_reason`(現在の管理状態の逆への変更が今拒否される理由。null は「ここでは否定されない」。実行時に再判定))、`count`、`truncated`、`unidentified_count`、`addresses_unavailable_reason`。MAC・SSID/BSSID・DNS サフィックス・説明(製品名)・PnP パス・ユーザー/PC 名は返さない。
 - `network_get_status`: `adapter_count`、`up_adapter_ids`(ループバック除く)、`interfaces_unavailable_reason`(インターフェース表が切り詰められたとき `truncated`。このときアダプター数・up の一覧・既定経路の ID は部分結果で、読めなかったインターフェース上の既定経路は `unidentified_default_route_count` に数える。表を読めない場合はツール全体が `OS_API_ERROR`)、`ipv4_default_route_adapter_ids` / `ipv6_default_route_adapter_ids`(全件。経路表が不完全なら null と `routes_unavailable_reason`。空配列は「無い」)、`unidentified_default_route_count`、`os_connectivity`(null 可、`os_connectivity_unavailable_reason`)、`unidentified_count`。経路表全体・ゲートウェイ・相手側アドレスは返さない。
-- `network_get_traffic`: `measured_at`、`elapsed_ms`、`adapters[]`(`adapter_id`、`name`、`kind`、`oper_state`、`received_bytes_total` / `sent_bytes_total`(2 回目、2 回目が読めなければ 1 回目)、`*_bytes_delta`、`*_bits_per_second`、`rate_unavailable_reason`)、`count`、`truncated`。合算値はない。
+- `network_get_traffic`: 未確定の変更(`previous_change_unconfirmed` の状態)がある間、またはその状態に測定窓が重なった場合は、全アダプターの差分・速度を null・`configuration_changed` にする(累積値と状態は返す。実測の 0 とは区別)。`measured_at`、`elapsed_ms`、`adapters[]`(`adapter_id`、`name`、`kind`、`oper_state`、`received_bytes_total` / `sent_bytes_total`(2 回目、2 回目が読めなければ 1 回目)、`*_bytes_delta`、`*_bits_per_second`、`rate_unavailable_reason`)、`count`、`truncated`。合算値はない。
 - `network_set_adapter_enabled`: `adapter_id`、`requested_enabled`、`previous_admin_state`、`current_admin_state`、`changed`、`blocked_reason`。結果と status/verification:
 
 | 状況 | status / verification / code |
@@ -144,6 +154,7 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 | 呼び出し中の例外 | unknown `OS_API_ERROR`(例外文は返さない)。以後の変更を拒否 |
 | 開始後のタイムアウト・取消 | unknown(executor)。ロック・スロット・電源ゲートは OS 呼び出しの完了まで保持。以後の変更を拒否 |
 | 以前の変更が未確定 | error `TARGET_PROTECTED`、`blocked_reason: previous_change_unconfirmed`(何もしない。Sysacta の再起動で解除) |
+| 本番(提供していない) | 非公開。直接呼び出しは `NOT_SUPPORTED`(何もしない) |
 
 監査: pending を永続化してから変更する。記録する引数は `enabled` と解決済みの `target`(canonical ID)だけ。拒否理由・IP・名前・接続元(既存の監査接続元を除く)・生の WMI 例外は残さない。
 
@@ -175,6 +186,7 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 
 - 独立コードレビュー(2026-11-29、サブエージェント、読み取り専用): 重大 0。重要 4 件(再有効化の経路が無効化中の IP Helper の値に依存、戻り値 4096 の扱い、WMI 列挙のタイムアウトが半同期でないため効かない、文書未更新)と軽微 4 件(重複 GUID、不在アダプターの一覧表示、測定窓のずれ、拒否された開始でも変更世代が進む)、テストの弱点(待機の確認、Windows の測定テストの検査不足、未検証の分岐)をすべて修正または文書化した(窓のずれは文書化のみ)。
 - 独立セキュリティレビュー(2026-11-29、サブエージェント、読み取り専用): 重大・高 0。中 2 件(モバイル ホットスポット/Wi-Fi Direct が稼働中の Wi-Fi の無効化、実機確認と進捗の記録不足)、低 5 件(判定と呼び出しの間隔、空の表を完全とみなす、有効化による経路変化、読み戻しの長さ、一覧の可否表示)。中 2 件と低の 1・2・4 を修正、低 5 は一覧で「不在」の場合に `information_incomplete` を返すよう修正、低 3 は残存リスクとして受容(仕様どおり既定 Off・管理者のみ・自動で戻さない)。
+- PR #23 の再レビュー(2026-11-29、中 2)に対応: 未確定の変更を通信量の測定にも反映(測定窓の前・途中、確定後の通常測定、実測ゼロのテスト)、本番の `network_set_adapter_enabled` を利用不可にした(通常権限・管理者起動の両方で一覧に出ず、有効化・付与済みでも直接呼び出しが `NOT_SUPPORTED`、OS 呼び出し 0 を Mcp.Tests で確認)。
 - PR #23 のレビュー(2026-11-29、中 2・低 2)に対応: 4 表をプロバイダー列挙の後に読む、完了を確認できない変更は unknown にして以後の変更を拒否、WMI 列挙を上限・取消で直ちに打ち切り全経路で解放、`network_get_status` に `interfaces_unavailable_reason`。WMI 列挙の解放経路は WMI をフェイクに差し替えられないため自動テストなし(コードレビューで確認)。
 - 2026-11-29 Linux/WSL: `dotnet build Sysacta.sln -c Release` 警告・エラー 0、`dotnet test` 成功(Windows 専用はスキップ)。Infrastructure の既存テスト `AuditCapacityTests.Concurrent_writes_...` が全体並列実行時に 1 回失敗し、単独では 2 回成功(Phase 2B の変更はない。負荷による既存の不安定さ)。
 
@@ -186,6 +198,8 @@ MSFT_NetAdapter が無効化中のアダプターを列挙し続けること(`Ge
 - エラーコード `TARGET_PROTECTED` を追加した(docs/tools.md の表を更新)。
 
 ## 未対応事項
+
+- **`network_set_adapter_enabled` の提供(Phase 3 に持ち越し)**: N11 で完了の契約を確立するまで本番では利用不可。
 
 - 実機での読み取りの照合(タスクマネージャー・Windows 設定・`Get-NetAdapter` 等との比較)、無効化済みアダプターが GetIfTable2 にどう現れるか、Wi-Fi/VPN/Hyper-V 環境での種別、管理者起動での Enable/Disable、Enable/Disable の戻り値と所要時間(タイムアウト 15 秒は初期案のまま)。
 - 無効化済みアダプターの `admin_state` が IP Helper で `unknown` になる場合、一覧から MSFT_NetAdapter を参照して補う改善(実機の挙動を確認してから判断する)。

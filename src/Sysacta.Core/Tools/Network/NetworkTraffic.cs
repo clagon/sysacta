@@ -117,7 +117,8 @@ public static class NetworkTraffic
         var second = platform.ReadInterfaces();
         var endedAt = time.GetTimestamp();
         var elapsed = time.GetElapsedTime(startedAt, endedAt);
-        var changed = generation % 2 != 0 || changes.Generation != generation;
+        // An unconfirmed change may still be running inside Windows (the flag never clears in this process).
+        var changed = generation % 2 != 0 || changes.Generation != generation || changes.HasUnconfirmedChange;
         var after = second.IsComplete || second.Problem == SystemMonitoring.UnavailableReason.Truncated ? NetworkAdapters.Identify(second) : null;
 
         var ids = before.Adapters.Select(a => a.Id);
