@@ -230,6 +230,8 @@
 
 - **提供範囲**: `bluetooth_connect` / `bluetooth_disconnect` は本番で利用不可。`GetAvailability()` が構成によらず `NOT_SUPPORTED` を返すため tools/list に出ず、有効化・付与済みでも、ローカルコンソールからでも、executor の可用性検査で拒否される(OS に触れない。Core.Tests / Mcp.Tests で確認)。設定・画面・テスト用の迂回経路はない。入力機器・PAN・複合機器を切断する経路は存在しない。
 - **読み取りの副作用なし**: `IBluetoothPlatform` は「ペアリング済みの関連付けエンドポイントの列挙(`GetDeviceSelectorFromPairingState(true)` + `FindAllAsync`)」と「既定アダプターの無線状態の読み取り」だけを持つ。デバイスオブジェクトの生成(`FromIdAsync`)、GATT、サービス探索、ペアリング、未ペアリング機器のスキャン、watcher、`Radio.RequestAccessAsync` / `SetStateAsync` は使わない。
-- **対象の誤認防止**: `device` は canonical ID か `bluetooth` カテゴリの別名だけ(予約語・前後の空白・制御文字・65 文字以上・名前・アドレス・OS ID・UUID を拒否)。同じ transport で値が矛盾する重複・ID 衝突・プロトコル不一致・ペアリング未確認のレコードには ID を発行しない。Classic と LE は統合しない。一覧が不完全なときは「存在しない」と断定しない(`OS_API_ERROR`)。
-- **秘匿**: 応答・監査・UI に生の OS ID(アドレスを含む)・アドレス・ContainerId・プロトコル ID・例外文を出さない。表示名は認可済みクライアントへの読み取り結果としてだけ返し、`UntrustedText` に加えてアドレスに見える文字列を除く。監査に残るのは解決済みの `target`(canonical ID)だけ(Mcp.Tests で DB・WAL・CSV・JSON を検査)。
-- **残存リスク**: canonical ID は鍵なしのハッシュで、OS ID は PC 側と機器側のアドレスから成るため、PC のアダプターのアドレスを知る者は機器アドレスを総当たりで推定し得る(ID はアドレスの秘匿手段ではない)。詳細は [Phase 2C 進捗](phase-2c-progress.md)。
+- **対象の誤認防止**: `device` は canonical ID か `bluetooth` カテゴリの別名だけ(予約語・前後の空白・制御文字・65 文字以上・名前・アドレス・OS ID・UUID を拒否)。ID 形式の入力は常に ID として扱い、ID 形式の別名は登録できない。同じ transport で値が矛盾する重複・ID 衝突・プロトコル不一致・ペアリング未確認のレコードには ID を発行しない。Classic と LE は統合しない。一覧が不完全なときは「存在しない」と断定しない(`OS_API_ERROR`)。
+- **秘匿**: 応答・監査・UI に生の OS ID(アドレスを含む)・アドレス・ContainerId・プロトコル ID・例外文を出さない。表示名は認可済みクライアントへの読み取り結果としてだけ返し、`UntrustedText` に加えてアドレスに見える文字列(切り詰め前の全体、区切り・全角を含む)を除く。監査に残るのは解決済みの `target`(canonical ID)だけ(Mcp.Tests で DB・WAL・CSV・JSON を検査)。
+- **ID からアドレスを復元させない**: OS ID は PC 側と機器のアドレスから成るので、canonical ID はインストールごとのランダムな鍵(`settings` 表、MCP・UI・エクスポートに出さない)による HMAC-SHA256 にする。鍵なしのハッシュは総当たりでアドレスを復元できるため使わない。
+- **ハングの隔離**: WinRT の読み取りは `WaitAsync` で必ず打ち切り、送信元ごとに実行中の操作を 1 つに限る(後続は同じ操作を待つ)。Bluetooth スタックが応答しなくても、実行枠・スレッドを占有せず、操作が積み上がらない。
+- **残存リスク**: 鍵は DB に平文で保存される(同一ユーザーのローカルプロセスは対象外の前提)。表示名は機器が設定する不信データ。利用不可のツールへの有効化・付与は保存でき、将来提供に切り替える際にリセットが必要。詳細は [Phase 2C 進捗](phase-2c-progress.md)。

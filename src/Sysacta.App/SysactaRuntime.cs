@@ -50,8 +50,10 @@ public sealed class SysactaRuntime : IAsyncDisposable
         Audit.RecoverInterrupted();
         SettingsStore = new SettingsStore(Database, _time);
         (Settings, InvalidSettingKeys) = SettingsStore.Load();
+        // Private to this installation: Bluetooth ids cannot be reversed to device addresses without it.
+        BluetoothIdKey = SettingsStore.GetOrCreateSecret("bluetooth_id_key", BluetoothDevices.IdKeyLength);
 
-        Registry = new ToolRegistry(ToolCatalog.Create(Access, AudioEndpoints, Displays, DisplayModeRecovery, MediaSessions, new WindowsPower(), PowerGate, Notifications, Apps, AppPlatform, Network, Bluetooth));
+        Registry = new ToolRegistry(ToolCatalog.Create(Access, AudioEndpoints, Displays, DisplayModeRecovery, MediaSessions, new WindowsPower(), PowerGate, Notifications, Apps, AppPlatform, Network, Bluetooth, BluetoothIdKey));
         Access.SyncTools(Registry.All.Select(t => t.Descriptor), Version);
         Executor = new ToolExecutor(Registry, new AccessPolicy(Access, _time), Audit, _time, gate, power: PowerGate);
         // Suspend/resume evidence for a held sleep, including an unattended wake. Never releases a shutdown. Without
@@ -82,6 +84,9 @@ public sealed class SysactaRuntime : IAsyncDisposable
 
     /// <summary>Shared by the Bluetooth tools and the device page (read-only).</summary>
     public IBluetoothPlatform Bluetooth { get; } = new WindowsBluetooth();
+
+    /// <summary>Key of the Bluetooth ids (never shown or returned).</summary>
+    internal byte[] BluetoothIdKey { get; }
     /// <summary>The latest display mode change, restorable from the tray menu and the device page (app lifetime only).</summary>
     public DisplayModeRecovery DisplayModeRecovery { get; } = new();
     private WindowsMediaSessions MediaSessions { get; } = new();

@@ -15,9 +15,12 @@ public sealed class FakeBluetooth : IBluetoothPlatform
     public const string MouseOsId = @"BluetoothLE#BluetoothLE0a:0b:0c:0d:0e:0f-77:88:99:aa:bb:cc";
     public const string KeyboardOsId = @"Bluetooth#Bluetooth0a:0b:0c:0d:0e:0f-dd:ee:ff:00:11:22";
 
-    public static readonly string Headphones = BluetoothDevices.IdFor(BluetoothTransport.Classic, HeadphonesOsId);
-    public static readonly string Mouse = BluetoothDevices.IdFor(BluetoothTransport.Le, MouseOsId);
-    public static readonly string Keyboard = BluetoothDevices.IdFor(BluetoothTransport.Classic, KeyboardOsId);
+    /// <summary>The id key of the fake installation (production generates a random one per database).</summary>
+    public static readonly byte[] Key = [.. Enumerable.Range(1, BluetoothDevices.IdKeyLength).Select(i => (byte)i)];
+
+    public static readonly string Headphones = BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, HeadphonesOsId);
+    public static readonly string Mouse = BluetoothDevices.IdFor(Key, BluetoothTransport.Le, MouseOsId);
+    public static readonly string Keyboard = BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, KeyboardOsId);
 
     public NetTable<BluetoothRecord> Classic { get; set; } = NetTable.Ok<BluetoothRecord>(
     [

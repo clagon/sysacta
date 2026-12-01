@@ -210,7 +210,7 @@ public class DevicesViewModelTests
         DateTimeOffset.UnixEpoch, BluetoothAdapterPresence.Present, radio,
         [new("bt-0123456789abcdef0123456789abcdef", null, ["ear"], BluetoothTransport.Classic, true, BluetoothPresence.NotPresent, BluetoothConnectionState.Disconnected,
             BluetoothChangeBlock.NotOffered, BluetoothChangeBlock.NotOffered)],
-        1, false, 0, 0, null, le);
+        1, false, 0, 0, 0, null, le);
 
     [Fact]
     public void Bluetooth_rows_show_transport_presence_and_connection_and_keep_missing_aliases()
@@ -218,9 +218,9 @@ public class DevicesViewModelTests
         var items = DeviceItem.BuildBluetooth(Bluetooth(), [new("ear", "bt-0123456789abcdef0123456789abcdef"), new("old", "bt-ffffffffffffffffffffffffffffffff")]);
 
         Assert.Equal("（名前なし）", items[0].Name);
-        Assert.Equal("Bluetooth Classic · 不在（電源オフまたは範囲外）・未接続", items[0].Summary);
+        Assert.Equal("Bluetooth Classic · Windows で未検出・未接続", items[0].Summary);
         Assert.Equal("bluetooth_get_state", items[0].Operations);
-        Assert.Contains("このバージョンでは提供していません", items[0].Level, StringComparison.Ordinal);
+        Assert.Contains("Bluetooth とデバイス", items[0].Level, StringComparison.Ordinal);
         Assert.False(items[1].Found);
         Assert.Equal("見つかりません", items[1].State);
         // An incomplete enumeration never claims that a device is gone.

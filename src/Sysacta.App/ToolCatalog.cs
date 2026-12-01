@@ -21,7 +21,7 @@ namespace Sysacta.App;
 /// </summary>
 internal static class ToolCatalog
 {
-    public static IReadOnlyList<SysactaTool> Create(IDeviceAliases aliases, IAudioEndpoints audio, IDisplays displays, DisplayModeRecovery recovery, IMediaSessions media, IPower power, PowerTransitionGate powerGate, IDesktopNotifications notifications, IAppRegistry apps, IAppPlatform appPlatform, INetworkPlatform network, IBluetoothPlatform bluetooth)
+    public static IReadOnlyList<SysactaTool> Create(IDeviceAliases aliases, IAudioEndpoints audio, IDisplays displays, DisplayModeRecovery recovery, IMediaSessions media, IPower power, PowerTransitionGate powerGate, IDesktopNotifications notifications, IAppRegistry apps, IAppPlatform appPlatform, INetworkPlatform network, IBluetoothPlatform bluetooth, byte[] bluetoothIdKey)
     {
         var sessions = new CoreAudioSessions();
         var defaultEndpoints = new PolicyConfigDefaultEndpoints();
@@ -78,8 +78,8 @@ internal static class ToolCatalog
             new NetworkListAdaptersTool(network, aliases, TimeProvider.System),
             new NetworkGetTrafficTool(network, aliases, networkChanges, TimeProvider.System),
             new NetworkSetAdapterEnabledTool(network, aliases, networkChanges),
-            new BluetoothListDevicesTool(bluetooth, aliases, TimeProvider.System),
-            new BluetoothGetStateTool(bluetooth, aliases, TimeProvider.System),
+            new BluetoothListDevicesTool(bluetooth, aliases, bluetoothIdKey, TimeProvider.System),
+            new BluetoothGetStateTool(bluetooth, aliases, bluetoothIdKey, TimeProvider.System),
             // Not offered in this version (always unavailable; docs/phase-2c-progress.md).
             BluetoothChangeTool.Connect(aliases),
             BluetoothChangeTool.Disconnect(aliases),

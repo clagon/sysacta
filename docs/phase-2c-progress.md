@@ -29,7 +29,9 @@
 - 追加の NuGet 依存はない。WinRT は既存 TFM(`net10.0-windows10.0.19041.0`)の投影(CsWinRT)を使う。パッケージ ID・capability 宣言・昇格は不要で、通常権限の unpackaged WPF から呼べる(非パッケージアプリには capability の強制がない。実機で同意 UI が出ないことは B2 で確認する)。
 - `FindAllAsync` は呼び出しスレッドを問わない(MTA のスレッドプールから呼ぶ)。STA/Dispatcher を要する `FromIdAsync` は使わない。
 - `FindAllAsync` は結果全体を OS 側で materialize する(上限を渡す引数はない)。Sysacta は先頭 512 件だけを読み、超過は `truncated`(完全な結果として扱わない)。返却は 128 件まで。
-- WinRT 呼び出しはすべて `AsTask(token)` で待つ。読み取り 1 回ごとに 3 秒の予算(`CancelAfter`)を持ち、超過は `timeout`、`UnauthorizedAccessException` は `permission_denied`、その他の例外は `unavailable`、結果の読み出し中の例外は `invalid_data`(例外文は返さない)。3 つの読み取り(Classic・LE・アダプター)は並行に行い、ツールの既定タイムアウト 5 秒に収める。取消後も WinRT 側の処理は続き得るが、読み取りのみで副作用はない。
+- WinRT 呼び出しはすべて `AsTask(token).WaitAsync(token)` で待つ。`AsTask(token)` は WinRT に取消を要求するだけで、操作が完了を報告しなければ Task は終わらないため、`WaitAsync` で待機自体を打ち切る。読み取り 1 回ごとに 3 秒の予算(`CancelAfter`)を持ち、超過は `timeout`、`UnauthorizedAccessException` は `permission_denied`、その他の例外は `unavailable`、結果の読み出し中の例外は `invalid_data`(例外文は返さない)。呼び出し元の取消だけは `OperationCanceledException` として伝える。アダプターは取得できたが無線の読み取りに失敗した場合は `present` / `unknown`。3 つの読み取り(Classic・LE・アダプター)は並行に行い、ツールの既定タイムアウト 5 秒に収める。
+- 送信元(Classic 列挙・LE 列挙・アダプター・無線)ごとに実行中の WinRT 操作は 1 つだけ。前の操作が終わっていなければ、新しい読み取りはそれを(自分の予算の範囲で)待ち、新しい操作を始めない。Bluetooth スタックがハングしても放棄された操作は積み上がらず、スレッドも executor の枠も占有しない(独立レビューの指摘。WinRT が取消を無視するかは実機で未確認なので防御として実装)。取消後も WinRT 側の処理は続き得るが、読み取りのみで副作用はない。
+- 管理画面は `ObserveAsync` を `await` する(同期待ちをしない)。
 
 ### 参照(2026-12-02 に確認、いずれも HTTP 200)
 
@@ -50,35 +52,36 @@
 
 ## ID と別名
 
-- canonical ID = `bt-` + `SHA-256(UTF-8("classic" または "le" + "\n" + DeviceInformation.Id を小文字化))` の先頭 16 byte の小文字 16 進 32 桁。全体 35 文字で引数上限 64 に収まる。Windows のデバイス ID は大文字小文字を区別しない比較なので小文字化してからハッシュする。照合は完全一致で、大文字の ID は受け付けない。
+- canonical ID = `bt-` + `HMAC-SHA256(鍵, UTF-8("classic" または "le" + "\n" + DeviceInformation.Id を小文字化))` の先頭 16 byte の小文字 16 進 32 桁。全体 35 文字で引数上限 64 に収まる。Windows のデバイス ID は大文字小文字を区別しない比較なので小文字化してからハッシュする。照合は完全一致で、大文字の ID は受け付けない。
+- 鍵はインストールごとのランダム 32 byte で、初回起動時に `settings` 表(キー `bluetooth_id_key`、Base64)に 1 回の原子的な挿入で作る(スキーマ変更なし。`SettingsStore.GetOrCreateSecret`)。MCP・UI・監査のエクスポートには出さない。指示書の初期案(鍵なしの SHA-256)から変えた理由: AEP の ID は PC 側と機器のアドレスから成り、入力の空間が小さいため、鍵なしでは ID からアドレスを総当たりで復元できる(独立セキュリティレビューの指摘)。DB を作り直すと ID は変わる(別名も DB とともに消えるので不整合は生じない)。
 - transport を ID に含めるため、dual-mode 機器が Classic と LE の両方に出る場合は 2 つの別 ID になる。ContainerId などで物理機器を統合しない(公式の対応が確証できないため。ContainerId は読まない)。
 - AEP の ID は PC 側アダプターのアドレスと機器のアドレスを含む。ペアリング解除→再ペアリング(同じ ID になる可能性もあるが保証しない)、アダプターの交換、LE のアドレスプライバシーの変化、OS 更新で変わり得る。安定性を過大に保証しない。変わった場合は旧 ID の別名が「見つかりません」として残り、利用者がデバイス画面で明示的に再紐付けする。同名・同メーカーの機器へ自動で付け替えない。
 - 生の OS ID・アドレスは Windows アダプターと Core の識別処理の中だけで扱い、MCP 応答・監査・UI・診断ログに出さない。
-- 別名は既存の `device_aliases`(カテゴリ `bluetooth`)と、カテゴリ内一意・予約語・ID との衝突検査をそのまま使う(スキーマ変更なし)。登録・変更は管理画面だけ。**ID 形式(`^bt-[0-9a-f]{32}$`)の入力は常に ID として扱い、別名を引かない**ので、ID と同じ文字列の別名(未知の機器の ID を先に別名にした場合)が将来の canonical ID を遮蔽することはない(テストあり)。別名が ID 形式でない値を指していれば `TARGET_NOT_FOUND`。
+- 別名は既存の `device_aliases`(カテゴリ `bluetooth`)と、カテゴリ内一意・予約語・ID との衝突検査をそのまま使う(スキーマ変更なし)。登録・変更は管理画面だけ。**ID 形式(`^bt-[0-9a-f]{32}$`)の入力は常に ID として扱い、別名を引かない**ので、ID と同じ文字列の別名が将来の canonical ID を遮蔽することはない(テストあり)。さらに `AccessStore` は全カテゴリで `bt-` / `net-` の ID 形式の別名の登録を拒否する(使われない別名を作らせない)。別名が ID 形式でない値を指していれば `TARGET_NOT_FOUND`。
 - 引数 `device` は 1〜64 文字・制御文字なし・前後の空白なし・予約語不可・余分な引数不可。名前・アドレス・OS ID・UUID は ID でも別名でもないので `TARGET_NOT_FOUND`。
 
 ## 一覧の範囲と識別
 
 - Classic・LE それぞれ、ペアリング済みのセレクターの結果だけを使う。各レコードについて:
-  - OS ID が空・空白・制御文字を含む・512 文字超、または `ProtocolId` がその transport の公式値と一致しない → ID を発行しない(`unidentified_count`)。
-  - `IsPaired` が true でない(false・欠損) → 一覧に出さない(`not_paired_count`)。ペアリング状態を確定できないレコードをペアリング済みとして扱わない。
+  - OS ID が空・空白・制御文字を含む・512 文字超、`ProtocolId` がその transport の公式値と一致しない、または `IsPaired` が欠損 → ID を発行しない(transport 別の `classic_unidentified_count` / `le_unidentified_count`)。ペアリング状態を確定できないレコードをペアリング済みとして扱わず、かつ「ペアリングされていない」とも断定しない(一覧が不完全になり、状態取得は不在を断定しない)。
+  - `IsPaired` が false → 一覧に出さない(`not_paired_count`)。
   - 同じ transport で同じ OS ID(小文字化後)のレコードが複数あれば、値がすべて一致するときだけ 1 件にまとめ、矛盾があれば全件を未識別にする。
   - 異なる OS ID が同じ canonical ID になった場合(128 bit の衝突、実質起きない)は両方を未識別にする。
-- 表示名は `UntrustedText.Sanitize(64)`(制御・書式文字の除去、パス・URI・スキームに見えるものは null)に加え、アドレスに見える文字列(16 進 12 桁、`:`/`-` 区切りを含む)を含む名前を null にする。名前は機器が設定する不信データとして扱う。
+- 表示名は `UntrustedText.Sanitize(64)`(制御・書式文字の除去、パス・URI・スキームに見えるものは null)に加え、アドレスに見える文字列(16 進 12 桁。`:` `-` `_` `.` 空白の区切り、`AABB.CCDD.EEFF` 形式、全角は NFKC 正規化後)を含む名前を null にする。アドレスの検査は 64 文字に切り詰める前の全体に行う(切り詰めで一部だけ残るアドレスを見逃さない)。名前は機器が設定する不信データとして扱う。
 
 ## 状態の契約
 
 | 値 | 意味(OS の観測値) | 混同しないもの |
 |---|---|---|
 | `paired` | 常に true(ペアリング済みだけを返す) | 接続済み |
-| `presence` | `IsPresent`: present(Windows が現在見つけている)/ not_present(キャッシュのみ。電源オフ・範囲外)/ unknown(欠損) | 未接続 |
+| `presence` | `IsPresent`: present / not_present / unknown(欠損)。Windows のキャッシュされた観測値で、Sysacta が問い合わせた結果ではない。not_present は機器の電源オフ・範囲外のほか、この PC の無線がオフのときに全機器で起こり得る(UI は「Windows で未検出」とだけ表示) | 未接続 |
 | `connection_state` | `IsConnected`: connected / disconnected / unknown(欠損)。**AEP の「システムに接続中」フラグで、プロファイル別の状態ではない** | 音声・入力・ネットワークの各プロファイルの接続、アプリが保持するセッション |
 | `connect_blocked_reason` / `disconnect_blocked_reason` | 常に `not_offered` | — |
 | 一覧の `adapter` / `radio_state` | 既定アダプターの有無と `Radio.State`(on / off / disabled / unknown)。読めなければ unknown(無線 OFF と断定しない) | — |
 
 - 名前・アイコン・メーカー・音声エンドポイントの有無・RSSI から接続や種類を推定しない。プロファイル・機器クラス・サービス UUID・バッテリー・RSSI は返さない。
-- `bluetooth_list_devices`: `measured_at`、`adapter`、`radio_state`、`devices[]`(`id`、`name`、`aliases`、`transport`、`paired`、`presence`、`connection_state`、`connect_blocked_reason`、`disconnect_blocked_reason`)、`count`、`truncated`、`unidentified_count`、`not_paired_count`、`classic_unavailable_reason`、`le_unavailable_reason`。両方の列挙が失敗しても成功応答で理由を返す(空の一覧と区別できる)。正常な空は理由が null。
-- `bluetooth_get_state(device)`: 同じ読み取り・同じ識別規則で `measured_at`、`radio_state`、`device`(一覧と同じ形)を返す。見つからない場合、一覧が完全(両 transport の理由が null かつ未識別 0)なら直接指定は `TARGET_NOT_FOUND`、別名は `DEVICE_DISCONNECTED`(ペアリングが解除された・取り外された)。不完全なら不在と断定せず `OS_API_ERROR`(列挙の一時的な失敗なら retryable=true、未識別レコードによる不完全なら false)。ペアリング済みで電源オフ・範囲外の機器は正常な結果(`not_present`)。
+- `bluetooth_list_devices`: `measured_at`、`adapter`、`radio_state`、`devices[]`(`id`、`name`、`aliases`、`transport`、`paired`、`presence`、`connection_state`、`connect_blocked_reason`、`disconnect_blocked_reason`)、`count`、`truncated`、`classic_unidentified_count`、`le_unidentified_count`、`not_paired_count`、`classic_unavailable_reason`、`le_unavailable_reason`。両方の列挙が失敗しても成功応答で理由を返す(空の一覧と区別できる)。正常な空は理由が null。
+- `bluetooth_get_state(device)`: 同じ読み取り・同じ識別規則で `measured_at`、`radio_state`、`device`(一覧と同じ形)を返す。見つからない場合、一覧が完全(両 transport の理由が null かつ未識別 0)なら直接指定は `TARGET_NOT_FOUND`、別名は `DEVICE_DISCONNECTED`(ペアリングが解除された・取り外された)。不完全なら不在と断定せず `OS_API_ERROR`(retryable は理由で決める: 列挙の失敗・タイムアウトは true、切り詰め・アクセス拒否・不正データ・未識別レコードは false)。ペアリング済みで電源オフ・範囲外の機器は正常な結果(`not_present`)。
 - UI と MCP は同じ `BluetoothDevices.ObserveAsync` / `List` を使うので、ID・状態・可否が一致する。
 
 ## 接続・切断の調査(提供判定)
@@ -131,6 +134,7 @@
 
 | 層 | 内容 |
 |---|---|
+| Infrastructure | 鍵の生成・再起動後の同一性・設定の保存で消えないこと・キーごとに別の値、ID 形式(`bt-` / `net-`)の別名の拒否 |
 | Core(`BluetoothToolTests`、フェイク) | 既定と可用性、プラットフォームが読み取りメソッドだけを持つこと、変更ツールの非公開・有効化/付与済み/ローカルコンソールでも `NOT_SUPPORTED`・OS 読み取り 0・pending 監査なし。一覧の transport/presence/connection の区別、OS ID・アドレス・プロトコル ID が応答に出ないこと、ID の形式・transport 別・大文字小文字の正規化。未識別(空・空白・制御文字・プロトコル不一致)、同値の重複の統合、矛盾する重複、ペアリング未確認、正常な空。同名の別機器、アドレス・パス・制御文字を含む名前。Classic/LE 別の失敗・切り詰め・128 件上限、無線 OFF・アダプターなし。状態取得(ID・別名、電源オフ機器)、`TARGET_NOT_FOUND` / `DEVICE_DISCONNECTED` / 不完全時の `OS_API_ERROR`(一時的・恒常的)、16 通りの不正引数(OS 読み取り 0)、別名のカテゴリ分離・ID 形式の別名が ID を遮蔽しないこと・壊れた別名、ハングした列挙のタイムアウト |
 | MCP(`BluetoothServerTests`) | 新規 DB の既定(読み取り On・変更 Off)と read-only の注釈、既存 DB への追加は無効・未付与、変更ツールが有効化・付与済みでも一覧に出ず `NOT_SUPPORTED`・OS 読み取り 0、未付与の拒否、表示名は認可済みクライアントに返り、合成の秘密・名前・OS ID・アドレス・状態値が DB/WAL/CSV/JSON に残らないこと(監査は解決済み `target` だけ) |
 | Windows(`WindowsBluetoothTests`) | 実機・CI での読み取りが予算内に例外なく完了し、ID が形式どおりで一意、2 回の読み取りで ID が同じ(完全な場合)、アダプターなしなら無線 unknown。**接続・切断・ペアリング・無線変更・探索・GATT は行わない** |
@@ -140,24 +144,30 @@
 
 - 2026-12-02 Linux/WSL: `dotnet build Sysacta.sln -c Release` 警告・エラー 0、`dotnet test Sysacta.sln -c Release` 成功(Core 1081、Mcp 148、Infrastructure 76、Windows 71 成功・62 スキップ。App.Tests は Linux 対象外)。
 
+- 独立コードレビュー(2026-12-02、サブエージェント、読み取り専用): 重大 0。重要 2 件(ハングした WinRT 読み取りが打ち切られず積み上がる・UI の同期待ち、鍵なしハッシュからのアドレス復元)、軽微 8 件(無線の読み取り失敗でアダプターの存在を失う、取消時に OCE 以外が漏れる、ペアリング不明のレコードで不在を断定する、retryable の判定、未識別件数が transport 別でない、ID 形式の別名、presence の文言が観測以上を主張する、UI 文言)、テストの弱点、文書の未コミット。すべて修正した。ハングするフェイクで Windows アダプターの単一実行を検査するテストは、WinRT を差し替えられないため追加していない(コードレビューで確認)。
+- 独立セキュリティレビュー(2026-12-02、サブエージェント、読み取り専用): 重大・高 0。変更ツールに到達する経路(ローカルコンソール・全体有効化・付与・別名・細工した入力)がないこと、MCP に別名・設定の書き込み経路がないこと、監査は解決済み ID だけであることを確認。中 2 件(鍵なしハッシュによるアドレスの総当たり、ハングした読み取りによる実行枠の占有)、低 4 件(切り詰め後のアドレス検査と区切りの種類、名前によるプロンプト注入・紛らわしい名前、利用不可のツールへの有効化・付与が将来の提供時に引き継がれる、ツール画面に英語の内部理由)。中 2 件と低 1・4 を修正。低 2 は残存リスクとして記録(変更ツールを提供する前に、名前ではなく ID で対象を選ぶ UI を前提とする)。低 3 は下の「未対応事項」に提供時の必須作業として記録(Phase 2B の `network_set_adapter_enabled` と共通)。
+- 修正後 2026-12-02 Linux/WSL: Release build 警告・エラー 0、`dotnet test` 成功(Core 1081、Mcp 148、Infrastructure 79、Windows 71 成功・62 スキップ)。
+
 ## 仕様との差分
 
 - `bluetooth_connect` の既定は spec の `ON*` ではなく `Off`(検証済みの方式がないため。指示書どおり)。
 - 一覧・状態にプロファイル/種類を返さない(OS が確定的に報告する公式プロパティが見つからなかったため)。
 - ID 形式の入力は別名より優先して ID として扱う(Phase 2B のネットワークは別名を先に引く。ID と同じ文字列の別名による遮蔽を防ぐため)。
-- canonical ID は SHA-256 の先頭 128 bit(全長 64 桁ではなく、既存の `net-` ID と同じ 32 桁に揃え、引数上限 64 に収めた)。
+- canonical ID は鍵なしの SHA-256 ではなく、インストールごとの鍵による HMAC-SHA256 の先頭 128 bit(アドレスの復元を防ぐため。既存の `net-` ID と同じ 32 桁に揃え、引数上限 64 に収めた)。
+- 未識別・ペアリング未確認の件数を transport 別にし(`classic_unidentified_count` / `le_unidentified_count`)、`IsPaired` の欠損は未識別に数える。
 
 ## 未対応事項(Phase 3 以降の残課題)
 
 - 接続・切断の提供: 公式 API で完了契約・対象同一性・他プロファイルへの影響を確認できる方式が見つかった場合に、利用者の個別承認と安全な予備機器・復旧手段のもとで実機検証してから判断する。KS ONESHOT は「試みた」以上の契約がなく、GATT はアプリ所有のセッションなので、現状の公式文書では提供できない。
 - 実機での読み取り照合(B1〜B8)。特に、ペアリング済みのセレクターでの列挙が無線の問い合わせ・接続を起こさないことと、`IsConnected` が Windows 設定の「接続済み」と一致するか。
 - プロファイル/機器クラスの表示(公式に定義されたプロパティが確認できた場合)。
+- **変更ツールを提供する際の必須作業**: 利用不可の間もツール画面で有効化・クライアントへの付与を保存できる(既存の仕組み、Phase 2B と共通)。提供に切り替えるバージョンでは、その時点の有効化・付与をリセットして「既存環境に追加されたツールは無効・未付与」と同じ扱いにすること。対象の選択は名前ではなく ID で行う UI を前提にすること。
 
 ## 残存リスク
 
 - ペアリング済みセレクターが inquiry を行わないことは公式文書の推論で、明記されていない(B2 で確認するまで未確認)。
 - `System.Devices.Aep.IsConnected` は機器・ドライバー・プロファイルによって意味がずれ得る(例: 音声プロファイルだけ切れて他が残る、LE のアプリ接続が残る)。プロファイル別の状態ではないことを description と UI に明記した。
-- canonical ID は鍵なしのハッシュで、元の OS ID は PC 側アダプターと機器のアドレスから成る。PC のアダプターのアドレスと機器のメーカー(OUI)を知る者は、ID から機器のアドレスを総当たりで推定し得る(探索空間は最小 2^24 程度)。ID はアドレスの秘匿手段ではない。受け取るのは認可済みのクライアントだけで、監査には ID しか残さない。インストールごとの鍵付きハッシュにすると再インストールで ID が変わるため採用していない。
-- 表示名は機器が設定する不信データで、制御文字・パス・URI・アドレスに見えるものは除くが、エージェントへの指示に見える文字列までは除けない(他のツールの名前と同じ扱い)。
+- ID の鍵は DB の `settings` 表に平文で保存する。DB を読める同一ユーザー権限のプロセスは鍵と ID からアドレスを総当たりで推定し得る(既存の前提どおりローカルの同一ユーザーは対象外)。監査ログのエクスポートには鍵が含まれない。
+- 表示名は機器が設定する不信データ(BLE はペアリング後に名前を変え得る)で、制御文字・パス・URI・アドレスに見えるものは除くが、エージェントへの指示に見える文字列や、他の機器と紛らわしい名前までは除けない(他のツールの名前と同じ扱い。変更ツールがないため誤操作にはつながらない)。機器名に含まれるアドレスの一部(`Speaker-3A5F` など)も除けない。
 - 列挙の取消・タイムアウト後も WinRT 側の処理は続き得る(読み取りのみ)。
 - 同一ユーザー権限のローカルプロセスによる改ざん(既存の前提どおり対象外)。

@@ -250,6 +250,12 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
             throw new ArgumentException("「all」と「default」は予約語のため別名にできません。");
         }
 
+        // An id-shaped alias would never be used (an id-shaped input is an id) or could shadow an id that appears later.
+        if (Core.Tools.Bluetooth.BluetoothDevices.IsId(alias) || Core.Tools.Network.NetworkAdapters.ParseId(alias) is not null)
+        {
+            throw new ArgumentException("デバイスIDの形式の文字列は別名にできません。");
+        }
+
         // Ids already registered count as known even while their device is not connected.
         if (knownDeviceIds.Concat(List(category).Select(a => a.DeviceId)).Contains(alias, StringComparer.OrdinalIgnoreCase))
         {

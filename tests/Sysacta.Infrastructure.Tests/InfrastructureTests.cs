@@ -50,6 +50,22 @@ public class MigrationTests
     }
 
     [Fact]
+    public void A_secret_is_created_once_kept_across_restarts_and_never_part_of_the_settings()
+    {
+        using var t = new TempDatabase();
+        t.Database.Migrate();
+        var first = new SettingsStore(t.Database, TimeProvider.System).GetOrCreateSecret("bluetooth_id_key", 32);
+        Assert.Equal(32, first.Length);
+        Assert.Contains(first, b => b != 0);
+        var settings = new SettingsStore(t.Database, TimeProvider.System);
+        Assert.Equal(first, settings.GetOrCreateSecret("bluetooth_id_key", 32));
+        settings.Save(new AppSettings { Port = 9001 });
+        Assert.Equal(first, settings.GetOrCreateSecret("bluetooth_id_key", 32));
+        Assert.Empty(settings.Load().InvalidKeys);
+        Assert.NotEqual(first, new SettingsStore(t.Database, TimeProvider.System).GetOrCreateSecret("other", 32));
+    }
+
+    [Fact]
     public void Upgrade_keeps_data_and_writes_backup()
     {
         using var t = new TempDatabase();
@@ -221,6 +237,8 @@ public class AccessStoreTests
     [InlineData("DEV-1")]
     [InlineData("bad\nname")]
     [InlineData("01234567890123456789012345678901234567890123456789012345678901234")]
+    [InlineData("bt-0123456789abcdef0123456789abcdef")] // id-shaped (of any category) even when no such device is known
+    [InlineData("net-0123456789abcdef0123456789abcdef")]
     public void Invalid_aliases_are_rejected(string alias)
     {
         using var t = new TempDatabase();

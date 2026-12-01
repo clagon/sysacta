@@ -280,7 +280,7 @@ dotnet test tests/Sysacta.Windows.Tests -c Release --filter WindowsDisplaysTests
 | B0 | 読み取り(自動) | `Sysacta.Windows.Tests` の `WindowsBluetoothTests` が予算内に完了し、ID が一意で形式どおりであること(アダプターのない CI でも安定すること) | 未実施(Windows CI で実行) |
 | B1 | 一覧 | `bluetooth_list_devices` の機器・transport・presence・connection_state が「Bluetooth とデバイス」の表示(接続済み/ペアリング済み)と矛盾しないこと。Classic のヘッドホン、BLE の機器、dual-mode 機器(2 件で出るか)を、利用できる範囲で記録する。アドレスが出ないこと | 未実施 |
 | B2 | 副作用なし | 一覧・状態取得・デバイス画面の再読み込みの前後で、未接続の機器が接続されないこと、ペアリング/アクセス許可のダイアログが出ないこと、通常権限で完了すること | 未実施 |
-| B3 | 範囲外・電源オフ | もともと電源オフ・範囲外のペアリング済み機器が `not_present` / `disconnected` で一覧に残ること | 未実施 |
+| B3 | 範囲外・電源オフ | もともと電源オフ・範囲外のペアリング済み機器が `not_present` / `disconnected` で一覧に残ること。無線オフの環境では、全機器の `presence` がどう報告されるかを記録する | 未実施 |
 | B4 | 無線オフ・アダプターなし | もともと無線オフ・アダプターなしの環境があれば、`radio_state` / `adapter` がそのとおりで、ペアリング済みの一覧が壊れないこと(試験のために無線を切らない) | 未実施 |
 | B5 | 所要時間 | 列挙の所要時間が予算(3 秒/読み取り、ツール全体 5 秒)に十分収まること。ペアリング済み機器が多い環境での件数 | 未実施 |
 | B6 | 利用不可の確認 | `bluetooth_connect` / `bluetooth_disconnect` が tools/list に出ず、ツール画面で利用不可、直接呼び出しが `NOT_SUPPORTED` になること(自動テストで確認済み) | 未実施 |

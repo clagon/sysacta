@@ -117,7 +117,7 @@ public sealed class ServerFixture : IAsyncDisposable
 
     /// <summary>The production Bluetooth tools (the change tools are always unavailable).</summary>
     public static SysactaTool[] BluetoothTools(FakeBluetooth bluetooth, AccessStore store) =>
-        [new BluetoothListDevicesTool(bluetooth, store, TimeProvider.System), new BluetoothGetStateTool(bluetooth, store, TimeProvider.System),
+        [new BluetoothListDevicesTool(bluetooth, store, FakeBluetooth.Key, TimeProvider.System), new BluetoothGetStateTool(bluetooth, store, FakeBluetooth.Key, TimeProvider.System),
             BluetoothChangeTool.Connect(store), BluetoothChangeTool.Disconnect(store)];
 
     public static async Task<ServerFixture> StartAsync(ServerEndpointOptions? options = null, AuditLimits? limits = null, bool includeMedia = false, bool includePower = false, bool includeSystem = false, bool includeNotification = false, bool includeApps = false, bool includeNetwork = false, bool networkChangeOffered = true, bool includeBluetooth = false)

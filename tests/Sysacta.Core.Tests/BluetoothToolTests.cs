@@ -22,7 +22,7 @@ public class BluetoothToolTests
     private static Setup Create()
     {
         var b = new FakeBluetooth();
-        var h = new Harness(store => [new BluetoothListDevicesTool(b, store, TimeProvider.System), new BluetoothGetStateTool(b, store, TimeProvider.System),
+        var h = new Harness(store => [new BluetoothListDevicesTool(b, store, Key, TimeProvider.System), new BluetoothGetStateTool(b, store, Key, TimeProvider.System),
             BluetoothChangeTool.Connect(store), BluetoothChangeTool.Disconnect(store)]);
         var (caller, _) = h.Store.AddClient("c1", All);
         return new Setup(h, b, caller);
@@ -101,7 +101,7 @@ public class BluetoothToolTests
         });
         Assert.Equal("Desk Headphones", Str(devices[Headphones]["name"]));
         Assert.Equal(("present", "on"), (Str(data["adapter"]), Str(data["radio_state"])));
-        Assert.Equal((3, false, 0, 0), (data["count"]!.GetValue<int>(), data["truncated"]!.GetValue<bool>(), data["unidentified_count"]!.GetValue<int>(), data["not_paired_count"]!.GetValue<int>()));
+        Assert.Equal((3, false, 0, 0, 0), (data["count"]!.GetValue<int>(), data["truncated"]!.GetValue<bool>(), data["classic_unidentified_count"]!.GetValue<int>(), data["le_unidentified_count"]!.GetValue<int>(), data["not_paired_count"]!.GetValue<int>()));
         Assert.Null(data["classic_unavailable_reason"]);
         Assert.Null(data["le_unavailable_reason"]);
 
@@ -115,18 +115,23 @@ public class BluetoothToolTests
     [Fact]
     public void Ids_are_per_transport_case_insensitive_and_fit_the_argument_limit()
     {
-        var classic = BluetoothDevices.IdFor(BluetoothTransport.Classic, HeadphonesOsId);
+        var classic = BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, HeadphonesOsId);
         Assert.Equal(35, classic.Length);
-        Assert.Equal(classic, BluetoothDevices.IdFor(BluetoothTransport.Classic, HeadphonesOsId.ToUpperInvariant()));
-        Assert.NotEqual(classic, BluetoothDevices.IdFor(BluetoothTransport.Le, HeadphonesOsId)); // dual mode: two devices, never merged
-        Assert.NotEqual(classic, BluetoothDevices.IdFor(BluetoothTransport.Classic, KeyboardOsId));
+        Assert.Equal(classic, BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, HeadphonesOsId.ToUpperInvariant()));
+        Assert.NotEqual(classic, BluetoothDevices.IdFor(Key, BluetoothTransport.Le, HeadphonesOsId)); // dual mode: two devices, never merged
+        Assert.NotEqual(classic, BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, KeyboardOsId));
+        // Keyed: another installation (or a plain hash) gives an unrelated id, so the id cannot be reversed to an address.
+        var other = new byte[BluetoothDevices.IdKeyLength];
+        Assert.NotEqual(classic, BluetoothDevices.IdFor(other, BluetoothTransport.Classic, HeadphonesOsId));
+        Assert.DoesNotContain(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("classic\n" + HeadphonesOsId.ToLowerInvariant())))[..32], classic, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => BluetoothDevices.IdFor(new byte[16], BluetoothTransport.Classic, HeadphonesOsId));
     }
 
     private static BluetoothRecord Rec(string osId, Guid? protocol = null, bool? paired = true, bool? present = true, bool? connected = false, string? name = "Speaker") =>
         new(osId, protocol ?? BluetoothDevices.ClassicProtocol, paired, present, connected, name);
 
     private static BluetoothDevices.Observation Observe(IReadOnlyList<BluetoothRecord> classic, IReadOnlyList<BluetoothRecord>? le = null) =>
-        BluetoothDevices.Identify(DateTimeOffset.UnixEpoch, new(BluetoothAdapterPresence.Present, BluetoothRadioState.On), NetTable.Ok(classic), NetTable.Ok(le ?? []));
+        BluetoothDevices.Identify(Key, DateTimeOffset.UnixEpoch, new(BluetoothAdapterPresence.Present, BluetoothRadioState.On), NetTable.Ok(classic), NetTable.Ok(le ?? []));
 
     [Fact]
     public void Invalid_ambiguous_and_unpaired_records_get_no_id()
@@ -139,11 +144,13 @@ public class BluetoothToolTests
             Rec(""), Rec("   "), Rec("c\u0001"),        // missing or invalid id
             Rec("d", protocol: BluetoothDevices.LeProtocol), // protocol of the other transport
             Rec("e", protocol: Guid.Empty),
-            Rec("f", paired: false), Rec("g", paired: null), // paired flag not confirmed
-        ]);
-        var id = Assert.Single(o.Devices).Id;
-        Assert.Equal(BluetoothDevices.IdFor(BluetoothTransport.Classic, "a"), id);
-        Assert.Equal((7, 2), (o.UnidentifiedCount, o.NotPairedCount));
+            Rec("f", paired: false),                    // not paired: not listed
+            Rec("g", paired: null),                     // paired flag unknown: unidentified, so absence is never asserted
+        ], [Rec("h", protocol: BluetoothDevices.LeProtocol), Rec("i")]); // the second is a Classic record in the LE table
+        Assert.Contains(o.Devices, d => d.Id == BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "a"));
+        Assert.Contains(o.Devices, d => d.Id == BluetoothDevices.IdFor(Key, BluetoothTransport.Le, "h"));
+        Assert.Equal((8, 1, 1), (o.ClassicUnidentifiedCount, o.LeUnidentifiedCount, o.NotPairedCount));
+        Assert.Equal(2, o.Devices.Count);
         Assert.False(o.Complete);
         Assert.True(Observe([Rec("a")]).Complete);
         Assert.True(Observe([]).Complete); // a normal empty result
@@ -153,16 +160,20 @@ public class BluetoothToolTests
     public void Same_named_devices_stay_separate_and_names_are_untrusted()
     {
         var o = Observe([Rec("x1", name: "Speaker"), Rec("x2", name: "Speaker"), Rec("x3", name: "AA:BB:CC:DD:EE:FF"), Rec("x4", name: @"C:\Users\me"),
-            Rec("x5", name: "Phone\u0007 1"), Rec("x6", name: "aabbccddeeff"), Rec("x7", name: null)]);
-        Assert.Equal(7, o.Devices.Count);
+            Rec("x5", name: "Phone\u0007 1"), Rec("x6", name: "aabbccddeeff"), Rec("x7", name: null),
+            Rec("x8", name: new string('a', 50) + " AA:BB:CC:DD:EE:FF"), Rec("x9", name: "Spk AABB.CCDD.EEFF"), Rec("x10", name: "Spk ＡＡ:ＢＢ:ＣＣ:ＤＤ:ＥＥ:ＦＦ")]);
+        Assert.Equal(10, o.Devices.Count);
         var names = o.Devices.ToDictionary(d => d.Id, d => d.Name);
-        Assert.Equal("Speaker", names[BluetoothDevices.IdFor(BluetoothTransport.Classic, "x1")]);
-        Assert.Equal("Speaker", names[BluetoothDevices.IdFor(BluetoothTransport.Classic, "x2")]);
-        Assert.Null(names[BluetoothDevices.IdFor(BluetoothTransport.Classic, "x3")]);
-        Assert.Null(names[BluetoothDevices.IdFor(BluetoothTransport.Classic, "x4")]);
-        Assert.Equal("Phone 1", names[BluetoothDevices.IdFor(BluetoothTransport.Classic, "x5")]);
-        Assert.Null(names[BluetoothDevices.IdFor(BluetoothTransport.Classic, "x6")]);
-        Assert.Null(names[BluetoothDevices.IdFor(BluetoothTransport.Classic, "x7")]);
+        Assert.Equal("Speaker", names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x1")]);
+        Assert.Equal("Speaker", names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x2")]);
+        Assert.Null(names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x3")]);
+        Assert.Null(names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x4")]);
+        Assert.Equal("Phone 1", names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x5")]);
+        Assert.Null(names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x6")]);
+        Assert.Null(names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x7")]);
+        Assert.Null(names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x8")]); // caught before truncation
+        Assert.Null(names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x9")]);
+        Assert.Null(names[BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "x10")]); // full-width digits
     }
 
     [Fact]
@@ -223,7 +234,7 @@ public class BluetoothToolTests
     public async Task Missing_devices_are_not_found_or_disconnected_and_an_incomplete_list_asserts_nothing()
     {
         var s = Create();
-        var gone = BluetoothDevices.IdFor(BluetoothTransport.Classic, "unpaired-device");
+        var gone = BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "unpaired-device");
         s.H.Store.Aliases[(ToolCategories.Bluetooth, "old")] = gone;
         Assert.Equal(ErrorCodes.TargetNotFound, (await State(s, gone)).Error?.Code);
         Assert.Equal(ErrorCodes.DeviceDisconnected, (await State(s, "old")).Error?.Code);
@@ -235,6 +246,16 @@ public class BluetoothToolTests
         Assert.False((await State(s, Headphones)).Error is not null); // a device that was read is still returned
 
         s.B.Le = NetTable.Ok<BluetoothRecord>([Rec(MouseOsId, BluetoothDevices.LeProtocol), Rec(MouseOsId, BluetoothDevices.LeProtocol, connected: true)]);
+        Assert.Equal((ErrorCodes.OsApiError, false), ((await State(s, gone)).Error?.Code, (await State(s, gone)).Error?.Retryable));
+
+        // The target's own record with an unreadable paired flag: never reported as unpaired.
+        s.B.Le = NetTable.Ok<BluetoothRecord>([]);
+        s.B.Classic = NetTable.Ok<BluetoothRecord>([Rec("unpaired-device", paired: null)]);
+        Assert.Equal((ErrorCodes.OsApiError, false), ((await State(s, gone)).Error?.Code, (await State(s, gone)).Error?.Retryable));
+        Assert.Equal(ErrorCodes.OsApiError, (await State(s, "old")).Error?.Code);
+
+        // Truncation is not fixed by retrying.
+        s.B.Classic = new NetTable<BluetoothRecord>([], UnavailableReason.Truncated);
         Assert.Equal((ErrorCodes.OsApiError, false), ((await State(s, gone)).Error?.Code, (await State(s, gone)).Error?.Retryable));
     }
 

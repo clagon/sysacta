@@ -12,7 +12,7 @@ public enum BluetoothPresence
 {
     /// <summary>Windows reports the device as live and discovered.</summary>
     Present,
-    /// <summary>Paired (cached) but not currently present: powered off or out of range.</summary>
+    /// <summary>Paired (cached) but not reported as present (device off or out of range, or this PC's radio off).</summary>
     NotPresent,
     Unknown,
 }
@@ -36,12 +36,12 @@ public enum BluetoothChangeBlock
 public sealed record BluetoothDevice(string Id, BluetoothTransport Transport, BluetoothPresence Presence, BluetoothConnectionState Connection, string? Name);
 
 public sealed record BluetoothDeviceEntry(
-    [property: Description("Canonical id: 'bt-' + 32 lowercase hex (first 128 bits of SHA-256 over the transport and the OS endpoint id). Changes when the device is unpaired and paired again, or the adapter is replaced.")] string Id,
+    [property: Description("Canonical id: 'bt-' + 32 lowercase hex, derived from the transport and Windows' endpoint id with a key private to this installation. Stable while the pairing and adapter stay the same; may change when the device is unpaired and paired again, the adapter is replaced, or Sysacta's data is reset.")] string Id,
     [property: Description("Device name reported by Windows; null when unavailable or unsafe to show (paths, URIs, address-like text). Untrusted: set by the device.")] string? Name,
     IReadOnlyList<string> Aliases,
     [property: Description("Enumeration the record came from. A dual-mode device may appear once per transport, as two ids; they are never merged.")] BluetoothTransport Transport,
     [property: Description("Always true: only devices Windows reports as paired are listed.")] bool Paired,
-    [property: Description("Whether Windows currently sees the device (paired devices stay listed when off or out of range).")] BluetoothPresence Presence,
+    [property: Description("System.Devices.Aep.IsPresent as reported by Windows (a cached observation, not a probe). not_present is expected when the device is off or out of range, and possibly for every device while this PC's radio is off.")] BluetoothPresence Presence,
     [property: Description("Windows' 'connected to the system' flag for this endpoint (System.Devices.Aep.IsConnected). Not a per-profile state: an audio, input or network profile may be connected or not independently. 'unknown' when not reported.")] BluetoothConnectionState ConnectionState,
     [property: Description("Why bluetooth_connect would refuse this device now.")] BluetoothChangeBlock ConnectBlockedReason,
     [property: Description("Why bluetooth_disconnect would refuse this device now.")] BluetoothChangeBlock DisconnectBlockedReason);
@@ -53,8 +53,9 @@ public sealed record BluetoothDeviceListData(
     IReadOnlyList<BluetoothDeviceEntry> Devices,
     [property: Description("Number of identified paired devices, including ones not returned.")] int Count,
     [property: Description("True when devices were left out (result limit 128, or an enumeration exceeded its internal limit).")] bool Truncated,
-    [property: Description("Paired records without a usable id (missing id or protocol, duplicate with conflicting values, id collision); not listed.")] int UnidentifiedCount,
-    [property: Description("Records the paired-only enumeration returned without a confirmed paired flag; not listed.")] int NotPairedCount,
+    [property: Description("Classic records without a usable id (missing id or protocol, unknown paired flag, duplicate with conflicting values, id collision); not listed.")] int ClassicUnidentifiedCount,
+    [property: Description("LE records without a usable id (same rules); not listed.")] int LeUnidentifiedCount,
+    [property: Description("Records the paired-only enumeration returned with the paired flag false; not listed.")] int NotPairedCount,
     [property: Description("Null when the Classic enumeration completed; otherwise Classic devices may be missing.")] UnavailableReason? ClassicUnavailableReason,
     [property: Description("Null when the LE enumeration completed; otherwise LE devices may be missing.")] UnavailableReason? LeUnavailableReason);
 
@@ -71,13 +72,23 @@ public static partial class BluetoothDevices
     /// <summary>Longest OS id accepted (device ids are far shorter; anything longer is treated as invalid data).</summary>
     private const int MaxOsIdLength = 512;
 
+    /// <summary>Length of the per-installation id key (bytes).</summary>
+    public const int IdKeyLength = 32;
+
     /// <summary>
-    /// 'bt-' + the first 32 hex digits of SHA-256("classic|le" + '\n' + OS id in lower case). Device ids compare
-    /// case-insensitively in Windows, so the case is normalized before hashing.
+    /// 'bt-' + the first 32 hex digits of HMAC-SHA256(key, "classic|le" + '\n' + OS id in lower case). The OS id contains
+    /// the PC's and the device's Bluetooth addresses; the random per-installation key (never returned or exported) keeps
+    /// the id from being reversed to an address by brute force. Device ids compare case-insensitively in Windows, so the
+    /// case is normalized before hashing.
     /// </summary>
-    public static string IdFor(BluetoothTransport transport, string osId)
+    public static string IdFor(byte[] key, BluetoothTransport transport, string osId)
     {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes((transport == BluetoothTransport.Classic ? "classic" : "le") + "\n" + osId.ToLowerInvariant()));
+        if (key.Length < IdKeyLength)
+        {
+            throw new ArgumentException("The Bluetooth id key is too short.", nameof(key));
+        }
+
+        var bytes = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes((transport == BluetoothTransport.Classic ? "classic" : "le") + "\n" + osId.ToLowerInvariant()));
         return IdPrefix + Convert.ToHexStringLower(bytes)[..32];
     }
 
@@ -87,7 +98,7 @@ public static partial class BluetoothDevices
     private static partial Regex IdPattern();
 
     /// <summary>Text that looks like a Bluetooth/MAC address (unnamed devices are often shown by address).</summary>
-    [GeneratedRegex("(?i)[0-9a-f]{2}([:-]?)[0-9a-f]{2}(?:\\1[0-9a-f]{2}){4}", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("(?i)[0-9a-f]{2}([:\\-_. ]?)[0-9a-f]{2}(?:\\1[0-9a-f]{2}){4}|[0-9a-f]{4}\\.[0-9a-f]{4}\\.[0-9a-f]{4}", RegexOptions.CultureInvariant)]
     private static partial Regex AddressLike();
 
     public static string DeviceKey(string id) => $"bluetooth:device:{id}";
@@ -126,28 +137,29 @@ public static partial class BluetoothDevices
         DateTimeOffset MeasuredAt,
         BluetoothAdapterInfo Adapter,
         IReadOnlyList<BluetoothDevice> Devices,
-        int UnidentifiedCount,
+        int ClassicUnidentifiedCount,
+        int LeUnidentifiedCount,
         int NotPairedCount,
         UnavailableReason? ClassicProblem,
         UnavailableReason? LeProblem)
     {
         /// <summary>True when the absence of a device from <see cref="Devices"/> means Windows does not list it as paired.</summary>
-        public bool Complete => ClassicProblem is null && LeProblem is null && UnidentifiedCount == 0;
+        public bool Complete => ClassicProblem is null && LeProblem is null && ClassicUnidentifiedCount == 0 && LeUnidentifiedCount == 0;
     }
 
     /// <summary>Reads both transports and the adapter concurrently; each read is bounded by the platform.</summary>
-    public static async Task<Observation> ObserveAsync(IBluetoothPlatform platform, TimeProvider time, CancellationToken cancellationToken)
+    public static async Task<Observation> ObserveAsync(IBluetoothPlatform platform, byte[] idKey, TimeProvider time, CancellationToken cancellationToken)
     {
         var classic = platform.ReadPairedAsync(BluetoothTransport.Classic, cancellationToken);
         var le = platform.ReadPairedAsync(BluetoothTransport.Le, cancellationToken);
         var adapter = platform.ReadAdapterAsync(cancellationToken);
         await Task.WhenAll(classic, le, adapter).ConfigureAwait(false);
-        return Identify(time.GetUtcNow(), await adapter.ConfigureAwait(false), await classic.ConfigureAwait(false), await le.ConfigureAwait(false));
+        return Identify(idKey, time.GetUtcNow(), await adapter.ConfigureAwait(false), await classic.ConfigureAwait(false), await le.ConfigureAwait(false));
     }
 
-    public static Observation Identify(DateTimeOffset now, BluetoothAdapterInfo adapter, NetTable<BluetoothRecord> classic, NetTable<BluetoothRecord> le)
+    public static Observation Identify(byte[] idKey, DateTimeOffset now, BluetoothAdapterInfo adapter, NetTable<BluetoothRecord> classic, NetTable<BluetoothRecord> le)
     {
-        var unidentified = 0;
+        var unidentified = new Dictionary<BluetoothTransport, int> { [BluetoothTransport.Classic] = 0, [BluetoothTransport.Le] = 0 };
         var notPaired = 0;
         var candidates = new List<BluetoothDevice>();
         foreach (var (transport, table, protocol) in new[] { (BluetoothTransport.Classic, classic, ClassicProtocol), (BluetoothTransport.Le, le, LeProtocol) })
@@ -155,11 +167,12 @@ public static partial class BluetoothDevices
             var valid = new List<BluetoothRecord>();
             foreach (var r in table.Rows)
             {
-                if (string.IsNullOrWhiteSpace(r.OsId) || r.OsId.Length > MaxOsIdLength || r.OsId.Any(char.IsControl) || r.ProtocolId != protocol)
+                // An unknown paired flag is not "not paired": the record is unidentified, so absence is never asserted from it.
+                if (string.IsNullOrWhiteSpace(r.OsId) || r.OsId.Length > MaxOsIdLength || r.OsId.Any(char.IsControl) || r.ProtocolId != protocol || r.IsPaired is null)
                 {
-                    unidentified++;
+                    unidentified[transport]++;
                 }
-                else if (r.IsPaired != true)
+                else if (r.IsPaired == false)
                 {
                     notPaired++;
                 }
@@ -176,7 +189,7 @@ public static partial class BluetoothDevices
                 {
                     var r = group.First();
                     candidates.Add(new BluetoothDevice(
-                        IdFor(transport, r.OsId!),
+                        IdFor(idKey, transport, r.OsId!),
                         transport,
                         r.IsPresent switch { true => BluetoothPresence.Present, false => BluetoothPresence.NotPresent, _ => BluetoothPresence.Unknown },
                         r.IsConnected switch { true => BluetoothConnectionState.Connected, false => BluetoothConnectionState.Disconnected, _ => BluetoothConnectionState.Unknown },
@@ -184,18 +197,41 @@ public static partial class BluetoothDevices
                 }
                 else
                 {
-                    unidentified += group.Count();
+                    unidentified[transport] += group.Count();
                 }
             }
         }
 
         // A hash collision (practically impossible) gives no id to either record rather than mixing two devices.
-        var devices = candidates.GroupBy(d => d.Id, StringComparer.Ordinal).Where(g => g.Count() == 1).Select(g => g.First()).OrderBy(d => d.Id, StringComparer.Ordinal).ToList();
-        unidentified += candidates.Count - devices.Count;
-        return new Observation(now, adapter, devices, unidentified, notPaired, classic.Problem, le.Problem);
+        var devices = new List<BluetoothDevice>();
+        foreach (var group in candidates.GroupBy(d => d.Id, StringComparer.Ordinal))
+        {
+            if (group.Count() == 1)
+            {
+                devices.Add(group.First());
+            }
+            else
+            {
+                foreach (var d in group)
+                {
+                    unidentified[d.Transport]++;
+                }
+            }
+        }
+
+        devices.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
+        return new Observation(now, adapter, devices, unidentified[BluetoothTransport.Classic], unidentified[BluetoothTransport.Le], notPaired, classic.Problem, le.Problem);
     }
 
-    internal static string? SafeName(string? name) => UntrustedText.Sanitize(name, 64) is { } safe && !AddressLike().IsMatch(safe) ? safe : null;
+    /// <summary>
+    /// The name, or null when it is unsafe. The address check runs on the whole cleaned (NFKC-normalized) text before
+    /// truncation, so an address cut by the length limit is still caught.
+    /// </summary>
+    internal static string? SafeName(string? name)
+    {
+        var whole = UntrustedText.Sanitize(name, 4096);
+        return whole is null || AddressLike().IsMatch(whole.Normalize(NormalizationForm.FormKC)) ? null : UntrustedText.Sanitize(name, 64);
+    }
 
     public static BluetoothDeviceEntry Entry(BluetoothDevice d, IEnumerable<string> aliases) =>
         new(d.Id, d.Name, [.. aliases], d.Transport, true, d.Presence, d.Connection, BluetoothChangeBlock.NotOffered, BluetoothChangeBlock.NotOffered);
@@ -205,6 +241,6 @@ public static partial class BluetoothDevices
         var byDevice = aliases.List(ToolCategories.Bluetooth).ToLookup(a => a.DeviceId, a => a.Alias, StringComparer.Ordinal);
         var entries = o.Devices.Take(MaxListed).Select(d => Entry(d, byDevice[d.Id])).ToList();
         var truncated = o.ClassicProblem == UnavailableReason.Truncated || o.LeProblem == UnavailableReason.Truncated || o.Devices.Count > entries.Count;
-        return new BluetoothDeviceListData(o.MeasuredAt, o.Adapter.Presence, o.Adapter.Radio, entries, o.Devices.Count, truncated, o.UnidentifiedCount, o.NotPairedCount, o.ClassicProblem, o.LeProblem);
+        return new BluetoothDeviceListData(o.MeasuredAt, o.Adapter.Presence, o.Adapter.Radio, entries, o.Devices.Count, truncated, o.ClassicUnidentifiedCount, o.LeUnidentifiedCount, o.NotPairedCount, o.ClassicProblem, o.LeProblem);
     }
 }

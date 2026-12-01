@@ -177,9 +177,9 @@ public sealed partial class DevicesViewModel : PageViewModel
             }
             else if (category == ToolCategories.Bluetooth)
             {
-                // Each OS read is bounded by the platform (a few seconds); nothing here scans, connects or pairs.
-                var (list, aliases) = await Task.Run(() => Listed(category, () => BluetoothDevices.List(
-                    BluetoothDevices.ObserveAsync(runtime.Bluetooth, TimeProvider.System, CancellationToken.None).GetAwaiter().GetResult(), runtime.Access)));
+                // Each OS read is bounded by the platform (a few seconds) and awaited; nothing here scans, connects or pairs.
+                var observed = await Task.Run(() => BluetoothDevices.ObserveAsync(runtime.Bluetooth, runtime.BluetoothIdKey, TimeProvider.System, CancellationToken.None));
+                var (list, aliases) = await Task.Run(() => Listed(category, () => BluetoothDevices.List(observed, runtime.Access)));
                 if (!_loadAgain && Category.Id == category)
                 {
                     ShowBluetooth(list, aliases);
@@ -279,9 +279,9 @@ public sealed partial class DevicesViewModel : PageViewModel
             lines.Add("表示件数の上限を超えています。");
         }
 
-        if (list.UnidentifiedCount > 0)
+        if (list.ClassicUnidentifiedCount + list.LeUnidentifiedCount > 0)
         {
-            lines.Add($"識別できなかった機器が {list.UnidentifiedCount} 件あります。");
+            lines.Add($"識別できなかった機器が {list.ClassicUnidentifiedCount + list.LeUnidentifiedCount} 件あります。");
         }
 
         var incomplete = lines.Count > 0;
@@ -560,19 +560,19 @@ public sealed record DeviceItem(string Id, string Name, string Direction, string
             d.Transport == BluetoothTransport.Classic ? "Bluetooth Classic" : "Bluetooth LE",
             $"{PresenceLabel(d.Presence)}・{ConnectionLabel(d.ConnectionState)}",
             "",
-            "ペアリング済み\n接続状態は Windows がこの機器をシステムに接続中と報告しているかを示します（プロファイルごとの状態ではありません）。\n種類・プロファイル: 表示していません\n接続・切断: このバージョンでは提供していません",
+            "ペアリング済み\n接続状態は Windows がこの機器をシステムに接続中と報告しているかを示します（プロファイルごとの状態ではありません）。\n接続・切断は「設定」>「Bluetooth とデバイス」で行います。",
             "bluetooth_get_state",
             Found: true,
             d.Aliases)).ToList();
 
-        var incomplete = list is { Truncated: true } or { UnidentifiedCount: > 0 } || list?.ClassicUnavailableReason is not null || list?.LeUnavailableReason is not null;
+        var incomplete = list is { Truncated: true } or { ClassicUnidentifiedCount: > 0 } or { LeUnidentifiedCount: > 0 } || list?.ClassicUnavailableReason is not null || list?.LeUnavailableReason is not null;
         return AddMissing(items, aliases, list is null, incomplete, isDisplay: false);
     }
 
     private static string PresenceLabel(BluetoothPresence presence) => presence switch
     {
         BluetoothPresence.Present => "検出中",
-        BluetoothPresence.NotPresent => "不在（電源オフまたは範囲外）",
+        BluetoothPresence.NotPresent => "Windows で未検出",
         _ => "検出状態不明",
     };
 
