@@ -1,8 +1,10 @@
 using System.IO;
 using Sysacta.App.ViewModels;
 using Sysacta.Core.Tools.Audio;
+using Sysacta.Core.Tools.Bluetooth;
 using Sysacta.Core.Tools.Display;
 using Sysacta.Core.Tools.Network;
+using Sysacta.Core.Tools.SystemMonitoring;
 
 namespace Sysacta.App.Tests;
 
@@ -202,5 +204,41 @@ public class DevicesViewModelTests
         Assert.False(items[2].Found);
         Assert.Equal("見つかりません", items[2].State);
         Assert.Equal("状態を取得できません", DeviceItem.BuildNetwork(null, [new("old", "net-33333333333333333333333333333333")])[0].State);
+    }
+
+    private static BluetoothDeviceListData Bluetooth(UnavailableReason? le = null, BluetoothRadioState radio = BluetoothRadioState.On) => new(
+        DateTimeOffset.UnixEpoch, BluetoothAdapterPresence.Present, radio,
+        [new("bt-0123456789abcdef0123456789abcdef", null, ["ear"], BluetoothTransport.Classic, true, BluetoothPresence.NotPresent, BluetoothConnectionState.Disconnected,
+            BluetoothChangeBlock.NotOffered, BluetoothChangeBlock.NotOffered)],
+        1, false, 0, 0, null, le);
+
+    [Fact]
+    public void Bluetooth_rows_show_transport_presence_and_connection_and_keep_missing_aliases()
+    {
+        var items = DeviceItem.BuildBluetooth(Bluetooth(), [new("ear", "bt-0123456789abcdef0123456789abcdef"), new("old", "bt-ffffffffffffffffffffffffffffffff")]);
+
+        Assert.Equal("（名前なし）", items[0].Name);
+        Assert.Equal("Bluetooth Classic · 不在（電源オフまたは範囲外）・未接続", items[0].Summary);
+        Assert.Equal("bluetooth_get_state", items[0].Operations);
+        Assert.Contains("このバージョンでは提供していません", items[0].Level, StringComparison.Ordinal);
+        Assert.False(items[1].Found);
+        Assert.Equal("見つかりません", items[1].State);
+        // An incomplete enumeration never claims that a device is gone.
+        Assert.Contains("取得できていません", DeviceItem.BuildBluetooth(Bluetooth(le: UnavailableReason.Timeout), [new("old", "bt-ffffffffffffffffffffffffffffffff")])[1].State, StringComparison.Ordinal);
+        Assert.Equal("状態を取得できません", DeviceItem.BuildBluetooth(null, [new("old", "bt-ffffffffffffffffffffffffffffffff")])[0].State);
+    }
+
+    [Fact]
+    public void Bluetooth_warnings_distinguish_failures_from_a_radio_that_is_off()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows.");
+        var vm = new DevicesViewModel(null!);
+        vm.ShowBluetooth(Bluetooth(le: UnavailableReason.Timeout), []);
+        Assert.Equal(Wpf.Ui.Controls.InfoBarSeverity.Warning, vm.MessageSeverity);
+        Assert.Contains("LE", vm.Message, StringComparison.Ordinal);
+
+        vm.ShowBluetooth(Bluetooth(radio: BluetoothRadioState.Off), []);
+        Assert.Equal(Wpf.Ui.Controls.InfoBarSeverity.Informational, vm.MessageSeverity);
+        Assert.Contains("オフ", vm.Message, StringComparison.Ordinal);
     }
 }

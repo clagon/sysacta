@@ -2,6 +2,7 @@ using Sysacta.Core.Devices;
 using Sysacta.Core.Tools;
 using Sysacta.Core.Tools.Apps;
 using Sysacta.Core.Tools.Audio;
+using Sysacta.Core.Tools.Bluetooth;
 using Sysacta.Core.Tools.Display;
 using Sysacta.Core.Tools.Media;
 using Sysacta.Core.Tools.Network;
@@ -20,7 +21,7 @@ namespace Sysacta.App;
 /// </summary>
 internal static class ToolCatalog
 {
-    public static IReadOnlyList<SysactaTool> Create(IDeviceAliases aliases, IAudioEndpoints audio, IDisplays displays, DisplayModeRecovery recovery, IMediaSessions media, IPower power, PowerTransitionGate powerGate, IDesktopNotifications notifications, IAppRegistry apps, IAppPlatform appPlatform, INetworkPlatform network)
+    public static IReadOnlyList<SysactaTool> Create(IDeviceAliases aliases, IAudioEndpoints audio, IDisplays displays, DisplayModeRecovery recovery, IMediaSessions media, IPower power, PowerTransitionGate powerGate, IDesktopNotifications notifications, IAppRegistry apps, IAppPlatform appPlatform, INetworkPlatform network, IBluetoothPlatform bluetooth)
     {
         var sessions = new CoreAudioSessions();
         var defaultEndpoints = new PolicyConfigDefaultEndpoints();
@@ -77,6 +78,11 @@ internal static class ToolCatalog
             new NetworkListAdaptersTool(network, aliases, TimeProvider.System),
             new NetworkGetTrafficTool(network, aliases, networkChanges, TimeProvider.System),
             new NetworkSetAdapterEnabledTool(network, aliases, networkChanges),
+            new BluetoothListDevicesTool(bluetooth, aliases, TimeProvider.System),
+            new BluetoothGetStateTool(bluetooth, aliases, TimeProvider.System),
+            // Not offered in this version (always unavailable; docs/phase-2c-progress.md).
+            BluetoothChangeTool.Connect(aliases),
+            BluetoothChangeTool.Disconnect(aliases),
             // Local console only (tray menu / device page / overview); never listed or callable over MCP.
             new DisplayRestoreModeTool(displays, recovery),
             new PowerReleaseGateTool(powerGate),
