@@ -64,11 +64,12 @@ public class SharedOperationTests
     [Fact]
     public async Task A_hung_operation_times_out_the_wait_and_is_never_started_again_until_it_really_ends()
     {
-        var shared = new SharedOperation<int>(TimeSpan.FromMilliseconds(50));
+        var shared = new SharedOperation<int>(TimeSpan.FromMilliseconds(10));
         var hung = new Op(); // ignores its own budget
-        await Assert.ThrowsAsync<TimeoutException>(() => shared.WaitAsync(hung.Start, TimeSpan.FromMilliseconds(100), Ct));
-        await Assert.ThrowsAsync<TimeoutException>(() => shared.WaitAsync(hung.Start, TimeSpan.FromMilliseconds(100), Ct));
-        Assert.True(hung.Token.IsCancellationRequested); // WinRT was asked to stop by the operation budget
+        await Assert.ThrowsAsync<TimeoutException>(() => shared.WaitAsync(hung.Start, TimeSpan.FromMilliseconds(200), Ct));
+        // WinRT is asked to stop by the operation budget (waited for explicitly, not by timing).
+        await Task.Delay(Timeout.Infinite, hung.Token).ContinueWith(_ => { }, Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        await Assert.ThrowsAsync<TimeoutException>(() => shared.WaitAsync(hung.Start, TimeSpan.FromMilliseconds(50), Ct));
         Assert.Equal(1, shared.Started);
 
         hung.Result.SetResult(1); // it finally ends: the next read starts a fresh operation
@@ -82,7 +83,7 @@ public class SharedOperationTests
     [Fact]
     public async Task The_operation_budget_cancels_it_and_that_is_not_the_callers_cancellation()
     {
-        var shared = new SharedOperation<int>(TimeSpan.FromMilliseconds(50));
+        var shared = new SharedOperation<int>(TimeSpan.FromMilliseconds(10));
         var op = new Op(honorCancel: true);
         var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => shared.WaitAsync(op.Start, Long, Ct));
         Assert.False(Ct.IsCancellationRequested);

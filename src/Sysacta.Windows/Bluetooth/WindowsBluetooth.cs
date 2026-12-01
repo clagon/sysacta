@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Sysacta.Core.Tools.Bluetooth;
 using Sysacta.Core.Tools.Network;
 using Sysacta.Core.Tools.SystemMonitoring;
@@ -21,13 +23,19 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
     internal const int MaxRecords = 512;
 
     /// <summary>
-    /// How long one reader waits; the three reads run concurrently inside the 5 s tool timeout. Waiting ends even if the
-    /// WinRT operation never completes, so a hung Bluetooth stack holds neither a thread nor the executor's slots.
+    /// How long one read waits in total: the Classic, LE and adapter reads run concurrently, and the adapter read's two
+    /// steps (adapter, then radio) share this one deadline, so every read ends within the 5 s tool timeout. Waiting ends
+    /// even if a WinRT operation never completes, so a hung asynchronous operation holds neither a thread nor the
+    /// executor's slots (the synchronous call that creates the operation is not bounded; it is expected to return at once).
     /// </summary>
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(3);
 
-    /// <summary>The operation's own budget: after it, WinRT is asked to cancel (the operation may still ignore that).</summary>
-    private static readonly TimeSpan OperationBudget = TimeSpan.FromSeconds(3);
+    /// <summary>
+    /// The operation's own budget: after it, WinRT is asked to cancel (the operation may still ignore that). Shorter than
+    /// <see cref="Wait"/>, so a reader that joined early sees the operation's own outcome. A reader that joins a running
+    /// operation late gets only what is left of it (a timeout rather than a fresh read).
+    /// </summary>
+    private static readonly TimeSpan OperationBudget = TimeSpan.FromSeconds(2.5);
 
     internal const string IsPaired = "System.Devices.Aep.IsPaired";
     internal const string IsPresent = "System.Devices.Aep.IsPresent";
@@ -40,7 +48,9 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
     private readonly SharedOperation<DeviceInformationCollection> _classic = new(OperationBudget);
     private readonly SharedOperation<DeviceInformationCollection> _le = new(OperationBudget);
     private readonly SharedOperation<BluetoothAdapter> _adapter = new(OperationBudget);
-    private readonly SharedOperation<Radio> _radio = new(OperationBudget);
+    // Keyed by the adapter's device id: a radio read is shared only for the same adapter, and a hung read of a removed
+    // adapter does not block a new one. Bounded by the adapters this PC has had since Sysacta started.
+    private readonly ConcurrentDictionary<string, SharedOperation<Radio>> _radios = new(StringComparer.OrdinalIgnoreCase);
 
     public async Task<NetTable<BluetoothRecord>> ReadPairedAsync(BluetoothTransport transport, CancellationToken cancellationToken)
     {
@@ -85,6 +95,7 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
 
     public async Task<BluetoothAdapterInfo> ReadAdapterAsync(CancellationToken cancellationToken)
     {
+        var started = Stopwatch.GetTimestamp();
         BluetoothAdapter? adapter;
         try
         {
@@ -103,9 +114,11 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
 
         try
         {
-            // Reading the state needs no RadioAccess request (only control does); nothing is changed. A radio read that
-            // is already running (for the same default adapter) is shared.
-            var radio = await _radio.WaitAsync(token => adapter.GetRadioAsync().AsTask(token), Wait, cancellationToken).ConfigureAwait(false);
+            // Reading the state needs no RadioAccess request (only control does); nothing is changed. The radio read gets
+            // what is left of the one deadline (TimeSpan.Zero times out at once).
+            var left = Wait - Stopwatch.GetElapsedTime(started);
+            var shared = _radios.GetOrAdd(adapter.DeviceId ?? "", _ => new SharedOperation<Radio>(OperationBudget));
+            var radio = await shared.WaitAsync(token => adapter.GetRadioAsync().AsTask(token), left > TimeSpan.Zero ? left : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
             return new BluetoothAdapterInfo(BluetoothAdapterPresence.Present, radio?.State switch
             {
                 RadioState.On => BluetoothRadioState.On,
