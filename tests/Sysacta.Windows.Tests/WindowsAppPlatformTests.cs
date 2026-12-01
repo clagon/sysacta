@@ -72,6 +72,22 @@ public sealed class WindowsAppPlatformTests : IDisposable
         return exe;
     }
 
+    /// <summary>
+    /// Waits until the target's own code runs (its first statement writes args.txt). The .NET apphost resolves its own
+    /// path while it starts the runtime, so a test that renames the running exe must wait for this: renaming it during
+    /// host startup makes the host fail and the process exit, which is not the situation under test.
+    /// </summary>
+    private static void WaitUntilRunning(string exe)
+    {
+        var echo = Path.Combine(Path.GetDirectoryName(exe)!, "args.txt");
+        for (var i = 0; i < 200 && !File.Exists(echo); i++)
+        {
+            Thread.Sleep(50);
+        }
+
+        Assert.True(File.Exists(echo), "The harmless target did not start within 10 seconds.");
+    }
+
     private RegisteredApp Approve(string path, params string[] args)
     {
         var check = _os.Inspect(path, computeHash: true, Ct);
@@ -294,6 +310,7 @@ public sealed class WindowsAppPlatformTests : IDisposable
 
         Assert.Equal(LaunchStatus.Started, result.Status);
         _launched.Add((result.Pid!.Value, result.CreationTime!.Value));
+        WaitUntilRunning(exe);
         Assert.Contains(_os.ScanSession([AppMatchKey.For(app)], Ct).Processes, p => p.Pid == result.Pid && p.EstimatedAppId == app.Id);
 
         // An in-place update while the old image keeps running: the running exe is renamed away and another file takes
