@@ -177,7 +177,7 @@ public sealed partial class DevicesViewModel : PageViewModel
             }
             else if (category == ToolCategories.Bluetooth)
             {
-                // Each OS read is bounded by the platform (a few seconds) and awaited; nothing here scans, connects or pairs.
+                // Each OS read is bounded by the platform (a few seconds) and awaited; nothing here requests a scan, connection or pairing.
                 var observed = await Task.Run(() => BluetoothDevices.ObserveAsync(runtime.Bluetooth, runtime.BluetoothIdKey, TimeProvider.System, CancellationToken.None));
                 var (list, aliases) = await Task.Run(() => Listed(category, () => BluetoothDevices.List(observed, runtime.Access)));
                 if (!_loadAgain && Category.Id == category)

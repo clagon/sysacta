@@ -225,6 +225,6 @@ MCP では `structuredContent` にこの JSON、`content` に同じ JSON テキ�
 ### Bluetooth(Phase 2C)
 
 - 機器は `bt-` + HMAC-SHA256(インストールごとの鍵, `classic`/`le` + 改行 + 小文字化した `DeviceInformation.Id`) の先頭 32 桁(小文字 16 進、全体 35 文字)で識別する。アドレスを含む OS ID を鍵なしでハッシュしない(総当たりで復元できる)。生の OS ID・アドレス・名前を ID や別名の代わりにしない。ID 形式の入力は常に ID として扱い(同じ文字列の別名より優先)、それ以外は `bluetooth` カテゴリの別名だけを受け付ける。
-- `IBluetoothPlatform` は読み取りメソッドしか持たない(ペアリング済みの列挙と無線状態)。読み取りで `FromIdAsync`・GATT・ペアリング・スキャン・無線変更に到達できないことを型で保証し、テストで検査する。各読み取りは Windows アダプター内で 3 秒の予算を持ち(`AsTask(token).WaitAsync(token)`。取消を無視する WinRT 操作でも待機を打ち切る)、送信元ごとに実行中の操作を 1 つに限る。失敗は `NetTable<T>` の理由で返す(例外にしない)。
+- `IBluetoothPlatform` は読み取りメソッドしか持たない(ペアリング済みの列挙と無線状態)。読み取りから `FromIdAsync`・GATT・ペアリング・スキャン・無線変更を要求できないことを型で保証し、テストで検査する(Windows が列挙のために内部で何をするかは別問題で、実機で確認するまで断定しない)。各読み取りは Windows アダプター内で 3 秒の予算を持ち(送信元ごとに実行中の操作を 1 つに限り、同時の読み取りで共有する(`SharedOperation`。操作は自分の取消予算を持ち、呼び出し元の取消・待機期限は自分の待機だけを終わらせる。取消を無視する操作でも待機は打ち切られ、実際に終わるまで次を開始しない)。失敗は `NetTable<T>` の理由で返す(例外にしない)。
 - 存在(`presence`)・OS の接続フラグ(`connection_state`、プロファイル別ではない)・ペアリングを別の値にする。ペアリング済みを接続済みとしない。
 - 正式 API で完了を確認できない変更(`bluetooth_connect` / `bluetooth_disconnect`)は、疑似実装を作らず `GetAvailability()` が常に `NOT_SUPPORTED` を返すツールとして登録する(ツール画面で利用不可と表示され、既存 DB の同期も保たれる)。詳細は [Phase 2C 進捗](phase-2c-progress.md)。

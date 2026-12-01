@@ -164,40 +164,57 @@ public static partial class BluetoothDevices
         var candidates = new List<BluetoothDevice>();
         foreach (var (transport, table, protocol) in new[] { (BluetoothTransport.Classic, classic, ClassicProtocol), (BluetoothTransport.Le, le, LeProtocol) })
         {
-            var valid = new List<BluetoothRecord>();
+            // Group every record of one endpoint first (normalized id), then judge the group as a whole, so a conflicting
+            // duplicate (paired true/false/unknown, another protocol, other values) can never leave one record that gets an id.
+            var withId = new List<BluetoothRecord>();
             foreach (var r in table.Rows)
             {
-                // An unknown paired flag is not "not paired": the record is unidentified, so absence is never asserted from it.
-                if (string.IsNullOrWhiteSpace(r.OsId) || r.OsId.Length > MaxOsIdLength || r.OsId.Any(char.IsControl) || r.ProtocolId != protocol || r.IsPaired is null)
+                if (string.IsNullOrWhiteSpace(r.OsId) || r.OsId.Length > MaxOsIdLength || r.OsId.Any(char.IsControl))
                 {
                     unidentified[transport]++;
                 }
-                else if (r.IsPaired == false)
-                {
-                    notPaired++;
-                }
                 else
                 {
-                    valid.Add(r with { OsId = r.OsId.ToLowerInvariant() });
+                    withId.Add(r with { OsId = r.OsId.ToLowerInvariant() });
                 }
             }
 
-            // The same endpoint listed twice is kept once only when every value agrees; otherwise its state is ambiguous.
-            foreach (var group in valid.GroupBy(r => r.OsId, StringComparer.Ordinal))
+            foreach (var group in withId.GroupBy(r => r.OsId, StringComparer.Ordinal))
             {
-                if (group.Distinct().Count() == 1)
+                var count = group.Count();
+                if (group.Distinct().Count() != 1)
                 {
-                    var r = group.First();
+                    // Conflicting duplicates: only a group that is clearly not paired in every record is left out as such.
+                    if (group.All(r => r.IsPaired == false && r.ProtocolId == protocol))
+                    {
+                        notPaired += count;
+                    }
+                    else
+                    {
+                        unidentified[transport] += count;
+                    }
+
+                    continue;
+                }
+
+                var r = group.First();
+                if (r.ProtocolId != protocol || r.IsPaired is null)
+                {
+                    // An unknown paired flag is not "not paired": the endpoint is unidentified, so its absence is never asserted.
+                    unidentified[transport] += count;
+                }
+                else if (r.IsPaired == false)
+                {
+                    notPaired += count;
+                }
+                else
+                {
                     candidates.Add(new BluetoothDevice(
                         IdFor(idKey, transport, r.OsId!),
                         transport,
                         r.IsPresent switch { true => BluetoothPresence.Present, false => BluetoothPresence.NotPresent, _ => BluetoothPresence.Unknown },
                         r.IsConnected switch { true => BluetoothConnectionState.Connected, false => BluetoothConnectionState.Disconnected, _ => BluetoothConnectionState.Unknown },
                         SafeName(r.Name)));
-                }
-                else
-                {
-                    unidentified[transport] += group.Count();
                 }
             }
         }

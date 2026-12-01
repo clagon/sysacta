@@ -49,7 +49,8 @@ public sealed record BluetoothAdapterInfo(BluetoothAdapterPresence Presence, Blu
 /// OS adapter for the Bluetooth tools. Read-only by construction: it only enumerates already-paired association endpoints
 /// with the official paired-state selectors and reads the default adapter's radio state. There is no method that opens a
 /// device object (FromIdAsync), connects, discovers services, pairs, unpairs, scans, or changes the radio — the read tools
-/// cannot cause any of that. Implementations bound every call by their own budget and do not throw except
+/// cannot request any of that. What Windows does internally to answer the paired-state enumeration is not verified on
+/// hardware (docs/phase-2c-progress.md). Implementations bound every call by their own budget and do not throw except
 /// <see cref="OperationCanceledException"/> for <paramref name="cancellationToken"/>.
 /// </summary>
 public interface IBluetoothPlatform

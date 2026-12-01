@@ -156,6 +156,46 @@ public class BluetoothToolTests
         Assert.True(Observe([]).Complete); // a normal empty result
     }
 
+    [Theory]
+    [InlineData("true/false", 1, 0)]
+    [InlineData("true/null", 1, 0)]
+    [InlineData("true/other-protocol", 1, 0)]
+    [InlineData("true/other-name", 1, 0)]
+    [InlineData("false/false-other-name", 0, 1)]
+    [InlineData("false/null", 1, 0)]
+    public void Conflicting_duplicates_are_judged_as_a_group_before_anything_is_excluded(string pair, int unidentified, int notPaired)
+    {
+        var first = pair.StartsWith("true", StringComparison.Ordinal) ? Rec("dup") : Rec("dup", paired: false);
+        var second = pair.Split('/')[1] switch
+        {
+            "false" => Rec("DUP", paired: false),
+            "null" => Rec("DUP", paired: null),
+            "other-protocol" => Rec("DUP", protocol: BluetoothDevices.LeProtocol),
+            "other-name" => Rec("DUP", name: "Other"),
+            _ => Rec("DUP", paired: false, name: "Other"),
+        };
+        var o = Observe([first, second, Rec("single")]);
+        Assert.Equal([BluetoothDevices.IdFor(Key, BluetoothTransport.Classic, "single")], o.Devices.Select(d => d.Id));
+        Assert.Equal((unidentified * 2, notPaired * 2), (o.ClassicUnidentifiedCount, o.NotPairedCount));
+        Assert.Equal(unidentified == 0, o.Complete);
+    }
+
+    [Fact]
+    public async Task A_conflicting_duplicate_of_the_target_never_yields_an_id_or_an_absence()
+    {
+        var s = Create();
+        s.B.Classic = NetTable.Ok<BluetoothRecord>([Rec(HeadphonesOsId), Rec(HeadphonesOsId.ToUpperInvariant(), paired: false)]);
+        var r = await State(s, Headphones);
+        Assert.Equal((ErrorCodes.OsApiError, false), (r.Error?.Code, r.Error?.Retryable));
+        var list = Data(await Call(s, "bluetooth_list_devices"));
+        Assert.Equal((2, 0), (list["classic_unidentified_count"]!.GetValue<int>(), list["not_paired_count"]!.GetValue<int>()));
+        Assert.DoesNotContain(Headphones, list.ToJsonString(), StringComparison.Ordinal);
+
+        // Identical duplicates differing only in the id's case are one device.
+        s.B.Classic = NetTable.Ok<BluetoothRecord>([Rec(HeadphonesOsId), Rec(HeadphonesOsId.ToUpperInvariant())]);
+        Assert.Null((await State(s, Headphones)).Error);
+    }
+
     [Fact]
     public void Same_named_devices_stay_separate_and_names_are_untrusted()
     {

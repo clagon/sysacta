@@ -11,9 +11,9 @@ namespace Sysacta.Windows.Bluetooth;
 /// <summary>
 /// Read-only Bluetooth adapter. Paired devices come from DeviceInformation.FindAllAsync over association endpoints with
 /// the official paired-state selectors (BluetoothDevice / BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
-/// Microsoft documents that only the unpaired selector requests scanning, and paired endpoints are served from Windows'
-/// cache. No watcher, no FromIdAsync (no device object, so no connection or service discovery), no pairing, no radio
-/// change, no access request. The OS id stays inside Core/this class and is only ever exposed as a keyed hash.
+/// Microsoft documents that the unpaired selector requests scanning; it does not state what the paired one does inside
+/// Windows (not verified on hardware). Sysacta itself requests no scan: no watcher, no FromIdAsync (no device object),
+/// no connection or service discovery, no pairing, no radio change, no access request. The OS id stays inside Core/this class and is only ever exposed as a keyed hash.
 /// </summary>
 public sealed class WindowsBluetooth : IBluetoothPlatform
 {
@@ -21,11 +21,13 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
     internal const int MaxRecords = 512;
 
     /// <summary>
-    /// Per read; the three reads run concurrently inside the 5 s tool timeout. AsTask(token) asks WinRT to cancel and
-    /// WaitAsync stops waiting even if the operation never completes, so a hung Bluetooth stack holds neither a thread
-    /// nor the executor's slots.
+    /// How long one reader waits; the three reads run concurrently inside the 5 s tool timeout. Waiting ends even if the
+    /// WinRT operation never completes, so a hung Bluetooth stack holds neither a thread nor the executor's slots.
     /// </summary>
-    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(3);
+
+    /// <summary>The operation's own budget: after it, WinRT is asked to cancel (the operation may still ignore that).</summary>
+    private static readonly TimeSpan OperationBudget = TimeSpan.FromSeconds(3);
 
     internal const string IsPaired = "System.Devices.Aep.IsPaired";
     internal const string IsPresent = "System.Devices.Aep.IsPresent";
@@ -33,36 +35,31 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
     internal const string ProtocolId = "System.Devices.Aep.ProtocolId";
     private static readonly string[] Properties = [IsPaired, IsPresent, IsConnected, ProtocolId];
 
-    private const int AdapterSource = 2;
-    private const int RadioSource = 3;
-
-    /// <summary>
-    /// The last OS operation per source (Classic, LE, adapter, radio). While one has not completed, a new read waits for
-    /// that same operation (within its own budget) instead of starting another, so concurrent reads share one call and
-    /// operations abandoned by a hung stack never pile up.
-    /// </summary>
-    private readonly Task?[] _inFlight = new Task?[4];
-    private readonly Lock _gate = new();
+    // One running OS operation per source, shared by concurrent readers (the console and MCP clients). A reader's
+    // cancellation or timeout ends only its own wait; operations abandoned by a hung stack never pile up.
+    private readonly SharedOperation<DeviceInformationCollection> _classic = new(OperationBudget);
+    private readonly SharedOperation<DeviceInformationCollection> _le = new(OperationBudget);
+    private readonly SharedOperation<BluetoothAdapter> _adapter = new(OperationBudget);
+    private readonly SharedOperation<Radio> _radio = new(OperationBudget);
 
     public async Task<NetTable<BluetoothRecord>> ReadPairedAsync(BluetoothTransport transport, CancellationToken cancellationToken)
     {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(Budget);
         DeviceInformationCollection found;
         try
         {
-            var selector = transport == BluetoothTransport.Classic
-                ? WinBluetoothDevice.GetDeviceSelectorFromPairingState(true)
-                : BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
-            var operation = Start((int)transport, () => DeviceInformation.FindAllAsync(selector, Properties, DeviceInformationKind.AssociationEndpoint).AsTask(budget.Token));
-            found = await operation.WaitAsync(budget.Token).ConfigureAwait(false);
+            var (shared, selector) = transport == BluetoothTransport.Classic
+                ? (_classic, WinBluetoothDevice.GetDeviceSelectorFromPairingState(true))
+                : (_le, BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
+            found = await shared.WaitAsync(token => DeviceInformation.FindAllAsync(selector, Properties, DeviceInformationKind.AssociationEndpoint).AsTask(token),
+                Wait, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // The caller's cancellation is passed on; the operation's own failure or timeout is a reason.
             cancellationToken.ThrowIfCancellationRequested();
             return NetTable.Failed<BluetoothRecord>(ex switch
             {
-                OperationCanceledException => UnavailableReason.Timeout,
+                OperationCanceledException or TimeoutException => UnavailableReason.Timeout,
                 UnauthorizedAccessException => UnavailableReason.PermissionDenied,
                 _ => UnavailableReason.Unavailable,
             });
@@ -88,12 +85,10 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
 
     public async Task<BluetoothAdapterInfo> ReadAdapterAsync(CancellationToken cancellationToken)
     {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(Budget);
         BluetoothAdapter? adapter;
         try
         {
-            adapter = await Start(AdapterSource, () => BluetoothAdapter.GetDefaultAsync().AsTask(budget.Token)).WaitAsync(budget.Token).ConfigureAwait(false);
+            adapter = await _adapter.WaitAsync(token => BluetoothAdapter.GetDefaultAsync().AsTask(token), Wait, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -108,8 +103,9 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
 
         try
         {
-            // Reading the state needs no RadioAccess request (only control does); nothing is changed.
-            var radio = await Start(RadioSource, () => adapter.GetRadioAsync().AsTask(budget.Token)).WaitAsync(budget.Token).ConfigureAwait(false);
+            // Reading the state needs no RadioAccess request (only control does); nothing is changed. A radio read that
+            // is already running (for the same default adapter) is shared.
+            var radio = await _radio.WaitAsync(token => adapter.GetRadioAsync().AsTask(token), Wait, cancellationToken).ConfigureAwait(false);
             return new BluetoothAdapterInfo(BluetoothAdapterPresence.Present, radio?.State switch
             {
                 RadioState.On => BluetoothRadioState.On,
@@ -122,25 +118,6 @@ public sealed class WindowsBluetooth : IBluetoothPlatform
         {
             cancellationToken.ThrowIfCancellationRequested();
             return new BluetoothAdapterInfo(BluetoothAdapterPresence.Present, BluetoothRadioState.Unknown);
-        }
-    }
-
-    /// <summary>
-    /// The source's running operation, or a new one when none is running. A shared operation keeps the token of the read
-    /// that started it, so it can end as cancelled for a later reader too (reported as a timeout).
-    /// </summary>
-    private Task<T> Start<T>(int source, Func<Task<T>> start)
-    {
-        lock (_gate)
-        {
-            if (_inFlight[source] is Task<T> { IsCompleted: false } running)
-            {
-                return running;
-            }
-
-            var task = start();
-            _inFlight[source] = task;
-            return task;
         }
     }
 

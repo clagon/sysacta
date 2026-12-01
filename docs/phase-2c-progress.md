@@ -29,8 +29,8 @@
 - 追加の NuGet 依存はない。WinRT は既存 TFM(`net10.0-windows10.0.19041.0`)の投影(CsWinRT)を使う。パッケージ ID・capability 宣言・昇格は不要で、通常権限の unpackaged WPF から呼べる(非パッケージアプリには capability の強制がない。実機で同意 UI が出ないことは B2 で確認する)。
 - `FindAllAsync` は呼び出しスレッドを問わない(MTA のスレッドプールから呼ぶ)。STA/Dispatcher を要する `FromIdAsync` は使わない。
 - `FindAllAsync` は結果全体を OS 側で materialize する(上限を渡す引数はない)。Sysacta は先頭 512 件だけを読み、超過は `truncated`(完全な結果として扱わない)。返却は 128 件まで。
-- WinRT 呼び出しはすべて `AsTask(token).WaitAsync(token)` で待つ。`AsTask(token)` は WinRT に取消を要求するだけで、操作が完了を報告しなければ Task は終わらないため、`WaitAsync` で待機自体を打ち切る。読み取り 1 回ごとに 3 秒の予算(`CancelAfter`)を持ち、超過は `timeout`、`UnauthorizedAccessException` は `permission_denied`、その他の例外は `unavailable`、結果の読み出し中の例外は `invalid_data`(例外文は返さない)。呼び出し元の取消だけは `OperationCanceledException` として伝える。アダプターは取得できたが無線の読み取りに失敗した場合は `present` / `unknown`。3 つの読み取り(Classic・LE・アダプター)は並行に行い、ツールの既定タイムアウト 5 秒に収める。
-- 送信元(Classic 列挙・LE 列挙・アダプター・無線)ごとに実行中の WinRT 操作は 1 つだけ。前の操作が終わっていなければ、新しい読み取りはそれを(自分の予算の範囲で)待ち、新しい操作を始めない。Bluetooth スタックがハングしても放棄された操作は積み上がらず、スレッドも executor の枠も占有しない(独立レビューの指摘。WinRT が取消を無視するかは実機で未確認なので防御として実装)。取消後も WinRT 側の処理は続き得るが、読み取りのみで副作用はない。
+- WinRT 呼び出しは `SharedOperation<T>`(Windows アダプター内の小さな補助、WinRT 非依存でテスト可能)で共有する。操作は呼び出し元と独立した自分の取消予算(3 秒、`AsTask(操作のトークン)` で WinRT に取消を要求)を持ち、各呼び出し元は自分の待機(3 秒、`WaitAsync(期限, 呼び出し元のトークン)`)だけを終わらせる。`AsTask(token)` は取消を要求するだけで、操作が完了を報告しなければ Task は終わらないため、待機は期限で必ず打ち切る。超過は `timeout`、`UnauthorizedAccessException` は `permission_denied`、その他の例外は `unavailable`、結果の読み出し中の例外は `invalid_data`(例外文は返さない)。呼び出し元の取消だけは `OperationCanceledException` として伝える。アダプターは取得できたが無線の読み取りに失敗した場合は `present` / `unknown`。3 つの読み取り(Classic・LE・アダプター)は並行に行い、ツールの既定タイムアウト 5 秒に収める。
+- 送信元(Classic 列挙・LE 列挙・アダプター・無線)ごとに実行中の WinRT 操作は 1 つだけ。前の操作が**実際に終わる**まで(待機が期限切れになっただけでは)新しい操作を始めず、新しい読み取りはそれを自分の期限の範囲で待つ。ある呼び出し元(MCP クライアントの切断・取消・期限切れ)が待機をやめても、共有の操作は取り消されず、他の呼び出し元(別のクライアントや管理画面)は結果を受け取れる。呼び出し元の取消は `OperationCanceledException` として伝え、操作自身の失敗・取消予算による終了・待機期限は `timeout` などの理由にする。操作の CTS は操作が終わったときに破棄し、例外は必ず観測する。Bluetooth スタックがハングしても放棄された操作は積み上がらず、スレッドも executor の枠も占有しない(WinRT が取消を無視するかは実機で未確認なので防御として実装)。取消後も WinRT 側の処理は続き得るが、読み取りのみで副作用はない。
 - 管理画面は `ObserveAsync` を `await` する(同期待ちをしない)。
 
 ### 参照(2026-12-02 に確認、いずれも HTTP 200)
@@ -47,6 +47,8 @@
 - GATT client(「すべての参照を破棄し、他のアプリも参照していなければ、短いタイムアウトの後に自動で切断される」): https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/gatt-client
 - GattSession.MaintainConnection(「true にするとシステムは無期限に接続を待つ」。false の意味は記載なし): https://learn.microsoft.com/en-us/uwp/api/windows.devices.bluetooth.genericattributeprofile.gattsession.maintainconnection
 - BluetoothAdapter / Radio(`RequestAccessAsync` は「無線を制御する前に」必要、`SetStateAsync` が唯一の変更): https://learn.microsoft.com/en-us/uwp/api/windows.devices.bluetooth.bluetoothadapter 、 https://learn.microsoft.com/en-us/uwp/api/windows.devices.radios.radio
+
+**表現の原則**: Sysacta が要求しないこと(スキャン・接続・探索・ペアリング)は実装で保証するが、ペアリング済みの列挙に答えるために Windows が内部で何をするかは断定しない。ツールの description・README・文書はこの区別に従う(PR レビュー対応)。
 
 **未確認の公式契約**: ペアリング済みのセレクターで列挙したときに無線の問い合わせ(inquiry)を行わないことは、「false のときスキャンを要求する」という記述からの推論で、「true ではスキャンしない」とは明記されていない。`System.Devices.Aep.Bluetooth.IssueInquiry` は Learn のプロパティ一覧に記載がないため使っていない。実機で列挙の前後に未接続の機器が接続されないこと(B2)を確認するまで、「列挙は無線を使わない」とは報告しない。
 
@@ -65,7 +67,7 @@
 - Classic・LE それぞれ、ペアリング済みのセレクターの結果だけを使う。各レコードについて:
   - OS ID が空・空白・制御文字を含む・512 文字超、`ProtocolId` がその transport の公式値と一致しない、または `IsPaired` が欠損 → ID を発行しない(transport 別の `classic_unidentified_count` / `le_unidentified_count`)。ペアリング状態を確定できないレコードをペアリング済みとして扱わず、かつ「ペアリングされていない」とも断定しない(一覧が不完全になり、状態取得は不在を断定しない)。
   - `IsPaired` が false → 一覧に出さない(`not_paired_count`)。
-  - 同じ transport で同じ OS ID(小文字化後)のレコードが複数あれば、値がすべて一致するときだけ 1 件にまとめ、矛盾があれば全件を未識別にする。
+  - 判定は、まず有効な OS ID を小文字化して同じ transport・同じ ID のレコードをグループにまとめてから行う(除外の前に矛盾を検出する)。値がすべて一致するグループは 1 件として上の規則で判定する。ペアリング状態(true/false/欠損)・プロトコル・観測値のいずれかが矛盾するグループは全件を未識別にする(ID を発行せず、一覧は不完全、状態取得は不在を断定しない)。ただし全件が公式プロトコルで明確に未ペアリング(false)のグループは未ペアリングとして除外する。
   - 異なる OS ID が同じ canonical ID になった場合(128 bit の衝突、実質起きない)は両方を未識別にする。
 - 表示名は `UntrustedText.Sanitize(64)`(制御・書式文字の除去、パス・URI・スキームに見えるものは null)に加え、アドレスに見える文字列(16 進 12 桁。`:` `-` `_` `.` 空白の区切り、`AABB.CCDD.EEFF` 形式、全角は NFKC 正規化後)を含む名前を null にする。アドレスの検査は 64 文字に切り詰める前の全体に行う(切り詰めで一部だけ残るアドレスを見逃さない)。名前は機器が設定する不信データとして扱う。
 
@@ -135,8 +137,9 @@
 | 層 | 内容 |
 |---|---|
 | Infrastructure | 鍵の生成・再起動後の同一性・設定の保存で消えないこと・キーごとに別の値、ID 形式(`bt-` / `net-`)の別名の拒否 |
-| Core(`BluetoothToolTests`、フェイク) | 既定と可用性、プラットフォームが読み取りメソッドだけを持つこと、変更ツールの非公開・有効化/付与済み/ローカルコンソールでも `NOT_SUPPORTED`・OS 読み取り 0・pending 監査なし。一覧の transport/presence/connection の区別、OS ID・アドレス・プロトコル ID が応答に出ないこと、ID の形式・transport 別・大文字小文字の正規化。未識別(空・空白・制御文字・プロトコル不一致)、同値の重複の統合、矛盾する重複、ペアリング未確認、正常な空。同名の別機器、アドレス・パス・制御文字を含む名前。Classic/LE 別の失敗・切り詰め・128 件上限、無線 OFF・アダプターなし。状態取得(ID・別名、電源オフ機器)、`TARGET_NOT_FOUND` / `DEVICE_DISCONNECTED` / 不完全時の `OS_API_ERROR`(一時的・恒常的)、16 通りの不正引数(OS 読み取り 0)、別名のカテゴリ分離・ID 形式の別名が ID を遮蔽しないこと・壊れた別名、ハングした列挙のタイムアウト |
+| Core(`BluetoothToolTests`、フェイク) | 既定と可用性、プラットフォームが読み取りメソッドだけを持つこと、変更ツールの非公開・有効化/付与済み/ローカルコンソールでも `NOT_SUPPORTED`・OS 読み取り 0・pending 監査なし。一覧の transport/presence/connection の区別、OS ID・アドレス・プロトコル ID が応答に出ないこと、ID の形式・transport 別・大文字小文字の正規化。未識別(空・空白・制御文字・プロトコル不一致)、同値の重複の統合(大文字小文字違いを含む)、グループ単位で判定する矛盾する重複(true/false、true/null、プロトコル・名前の矛盾、明確な false のみ。対象の矛盾で状態取得が不在を断定しないこと)、ペアリング未確認、正常な空。同名の別機器、アドレス・パス・制御文字を含む名前。Classic/LE 別の失敗・切り詰め・128 件上限、無線 OFF・アダプターなし。状態取得(ID・別名、電源オフ機器)、`TARGET_NOT_FOUND` / `DEVICE_DISCONNECTED` / 不完全時の `OS_API_ERROR`(一時的・恒常的)、16 通りの不正引数(OS 読み取り 0)、別名のカテゴリ分離・ID 形式の別名が ID を遮蔽しないこと・壊れた別名、ハングした列挙のタイムアウト |
 | MCP(`BluetoothServerTests`) | 新規 DB の既定(読み取り On・変更 Off)と read-only の注釈、既存 DB への追加は無効・未付与、変更ツールが有効化・付与済みでも一覧に出ず `NOT_SUPPORTED`・OS 読み取り 0、未付与の拒否、表示名は認可済みクライアントに返り、合成の秘密・名前・OS ID・アドレス・状態値が DB/WAL/CSV/JSON に残らないこと(監査は解決済み `target` だけ) |
+| Windows(`SharedOperationTests`、WinRT 非依存で全 OS) | 共有操作: 呼び出し元 A の取消が操作と B に影響しない、複数の待機者で開始 1 回、取消を無視するハング操作は待機期限で打ち切られ実完了まで再開始しない・実完了後は再開始、操作の予算による取消と呼び出し元の取消の区別、失敗と同期例外の後処理 |
 | Windows(`WindowsBluetoothTests`) | 実機・CI での読み取りが予算内に例外なく完了し、ID が形式どおりで一意、2 回の読み取りで ID が同じ(完全な場合)、アダプターなしなら無線 unknown。**接続・切断・ペアリング・無線変更・探索・GATT は行わない** |
 | App(`DevicesViewModelTests`) | Bluetooth 行の表示(transport・presence・connection・可否の文言)、見つからない別名の保持、不完全な一覧で不在と断定しないこと、取得失敗と無線 OFF の通知の区別 |
 
@@ -147,6 +150,8 @@
 - 独立コードレビュー(2026-12-02、サブエージェント、読み取り専用): 重大 0。重要 2 件(ハングした WinRT 読み取りが打ち切られず積み上がる・UI の同期待ち、鍵なしハッシュからのアドレス復元)、軽微 8 件(無線の読み取り失敗でアダプターの存在を失う、取消時に OCE 以外が漏れる、ペアリング不明のレコードで不在を断定する、retryable の判定、未識別件数が transport 別でない、ID 形式の別名、presence の文言が観測以上を主張する、UI 文言)、テストの弱点、文書の未コミット。すべて修正した。ハングするフェイクで Windows アダプターの単一実行を検査するテストは、WinRT を差し替えられないため追加していない(コードレビューで確認)。
 - 独立セキュリティレビュー(2026-12-02、サブエージェント、読み取り専用): 重大・高 0。変更ツールに到達する経路(ローカルコンソール・全体有効化・付与・別名・細工した入力)がないこと、MCP に別名・設定の書き込み経路がないこと、監査は解決済み ID だけであることを確認。中 2 件(鍵なしハッシュによるアドレスの総当たり、ハングした読み取りによる実行枠の占有)、低 4 件(切り詰め後のアドレス検査と区切りの種類、名前によるプロンプト注入・紛らわしい名前、利用不可のツールへの有効化・付与が将来の提供時に引き継がれる、ツール画面に英語の内部理由)。中 2 件と低 1・4 を修正。低 2 は残存リスクとして記録(変更ツールを提供する前に、名前ではなく ID で対象を選ぶ UI を前提とする)。低 3 は下の「未対応事項」に提供時の必須作業として記録(Phase 2B の `network_set_adapter_enabled` と共通)。
 - 修正後 2026-12-02 Linux/WSL: Release build 警告・エラー 0、`dotnet test` 成功(Core 1081、Mcp 148、Infrastructure 79、Windows 71 成功・62 スキップ)。
+
+- PR #25 のレビュー(2026-12-02、中 1・低 2)に対応: 共有 WinRT 操作の寿命を個々の要求の取消から分離(`SharedOperation`、呼び出し元の取消は自分の待機だけを終わらせる。回帰テスト 5 件: A の取消後も B が完了、複数の待機者で開始 1 回、ハング後の待機期限でも再開始しない・実完了後は再開始、操作の予算による取消と呼び出し元の取消の区別、失敗・同期例外の後処理)、重複レコードをグループ化してから矛盾を判定(true/false、true/null、プロトコル・観測値の矛盾、明確な false のみ、大文字小文字違いの同値)、description で Windows の内部挙動を断定しない表現に変更(README・文書・コメントも整合)。
 
 ## 仕様との差分
 
