@@ -8,6 +8,7 @@ using Sysacta.Core.Security;
 using Sysacta.Core.Tools;
 using Sysacta.Core.Tools.Apps;
 using Sysacta.Core.Tools.Audio;
+using Sysacta.Core.Tools.Bluetooth;
 using Sysacta.Core.Tools.Display;
 using Sysacta.Core.Tools.Media;
 using Sysacta.Core.Tools.Network;
@@ -46,6 +47,7 @@ public sealed class ServerFixture : IAsyncDisposable
     public FakeAppPlatform AppOs { get; } = new();
     public ManagedProcesses Managed { get; } = new();
     public FakeNetwork Network { get; } = new();
+    public FakeBluetooth Bluetooth { get; } = new();
 
     /// <summary>Clock of the HTTP layer (budgets, last-used time) and the notification limit. The executor and the store use the system clock.</summary>
     public ManualTime Time { get; } = new();
@@ -53,7 +55,7 @@ public sealed class ServerFixture : IAsyncDisposable
     /// <summary>What the authentication layer sees of the store; counts its database calls.</summary>
     public CountingStore Counted { get; }
 
-    private ServerFixture(AuditLimits? limits, bool includeMedia, bool includePower, bool includeSystem, bool includeNotification, bool includeApps, bool includeNetwork, bool networkChangeOffered = true)
+    private ServerFixture(AuditLimits? limits, bool includeMedia, bool includePower, bool includeSystem, bool includeNotification, bool includeApps, bool includeNetwork, bool networkChangeOffered = true, bool includeBluetooth = false)
     {
         Database = new SysactaDatabase(Path.Combine(_dir, "sysacta.db"));
         Database.Migrate();
@@ -95,6 +97,7 @@ public sealed class ServerFixture : IAsyncDisposable
             .. includeApps ? new SysactaTool[] { new AppListAvailableTool(Apps, AppOs), new AppListRunningTool(Apps, AppOs, Managed), new AppLaunchTool(Apps, AppOs, Managed),
                 new AppCloseTool(Apps, AppOs, Managed), new ProcessListRunningTool(Apps, AppOs, Managed), new ProcessTerminateTool(Apps, AppOs, Managed) } : [],
             .. includeNetwork ? NetworkTools(Network, Store, networkChangeOffered) : [],
+            .. includeBluetooth ? BluetoothTools(Bluetooth, Store) : [],
             Blocking,
         ]);
         Store.SyncTools(registry.All.Select(t => t.Descriptor), "test");
@@ -112,9 +115,14 @@ public sealed class ServerFixture : IAsyncDisposable
             new NetworkGetTrafficTool(network, store, changes, time), new NetworkSetAdapterEnabledTool(network, store, changes, changeOffered)];
     }
 
-    public static async Task<ServerFixture> StartAsync(ServerEndpointOptions? options = null, AuditLimits? limits = null, bool includeMedia = false, bool includePower = false, bool includeSystem = false, bool includeNotification = false, bool includeApps = false, bool includeNetwork = false, bool networkChangeOffered = true)
+    /// <summary>The production Bluetooth tools (the change tools are always unavailable).</summary>
+    public static SysactaTool[] BluetoothTools(FakeBluetooth bluetooth, AccessStore store) =>
+        [new BluetoothListDevicesTool(bluetooth, store, FakeBluetooth.Key, TimeProvider.System), new BluetoothGetStateTool(bluetooth, store, FakeBluetooth.Key, TimeProvider.System),
+            BluetoothChangeTool.Connect(store), BluetoothChangeTool.Disconnect(store)];
+
+    public static async Task<ServerFixture> StartAsync(ServerEndpointOptions? options = null, AuditLimits? limits = null, bool includeMedia = false, bool includePower = false, bool includeSystem = false, bool includeNotification = false, bool includeApps = false, bool includeNetwork = false, bool networkChangeOffered = true, bool includeBluetooth = false)
     {
-        var fixture = new ServerFixture(limits, includeMedia, includePower, includeSystem, includeNotification, includeApps, includeNetwork, networkChangeOffered);
+        var fixture = new ServerFixture(limits, includeMedia, includePower, includeSystem, includeNotification, includeApps, includeNetwork, networkChangeOffered, includeBluetooth);
         await fixture.Host.StartAsync(options ?? new ServerEndpointOptions { Port = 0 }, TestContext.Current.CancellationToken);
         return fixture;
     }

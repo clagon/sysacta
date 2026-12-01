@@ -21,6 +21,7 @@
 | PC 全体の電源遷移（他の状態変更との排他、ローカル解除） | Core + Windows + App | `src/Sysacta.Core/Tools/Power/PowerTools.cs`, `src/Sysacta.Core/Tools/PowerTransitionGate.cs`, `src/Sysacta.Windows/Power/WindowsPower.cs` |
 | 読み取りの欠損を値 null + 型付き理由で返す・OS 由来の数値の検証 | Core + Windows | `src/Sysacta.Core/Tools/SystemMonitoring/`, `src/Sysacta.Windows/SystemMonitoring/WindowsSystemMonitor.cs` |
 | ローカルの許可リストに依存する状態変更・開始点での対象固有の最終確認・同じハンドルへの操作 | Core + Infrastructure + Windows + App | `src/Sysacta.Core/Tools/Apps/`, `src/Sysacta.Infrastructure/AppRegistryStore.cs`, `src/Sysacta.Windows/Apps/WindowsAppPlatform.cs`, `src/Sysacta.App/ViewModels/AppsViewModel.cs` |
+| 読み取り専用の OS インターフェース(変更メソッドを持たない)・WinRT 非同期の読み取りに個別の予算・実装しない変更ツールを恒常的に利用不可で登録 | Core + Windows | `src/Sysacta.Core/Tools/Bluetooth/`, `src/Sysacta.Windows/Bluetooth/WindowsBluetooth.cs` |
 | 1 要求内の 2 サンプルと単調時計による測定(`TimeProvider` で決定的にテスト)・接続断の恐れがある変更の fail-closed な安全判定・共有の排他キー | Core + Windows | `src/Sysacta.Core/Tools/Network/`(`NetworkTraffic` / `NetworkGuard` / `NetworkSetAdapterEnabledTool`), `src/Sysacta.Windows/Network/WindowsNetwork.cs` |
 
 ## 1 回の呼び出しで起きること
@@ -220,3 +221,10 @@ MCP では `structuredContent` にこの JSON、`content` に同じ JSON テキ�
 - 通信量は 1 要求内で 2 回読み、`TimeProvider` の単調時計で窓を測る。同一性・状態の変化、カウンターの減少、Sysacta 自身の変更(`NetworkChanges`)が窓に重なれば速度は null と理由。合算しない。
 - 完了を確認する公式の契約がない OS 変更は、実機で契約を確かめるまで `GetAvailability()` で利用不可にする(例: `network_set_adapter_enabled`。テストだけがコンストラクター引数で提供状態にする)。
 - 接続断の恐れがある変更は、経路の推定(接続元アドレス・転送ヘッダー・ループバック)に頼らず、「その対象を通る通信が存在し得ない」ことを完全な OS 情報から確かめたときだけ行う。情報の欠落・切り詰め・不一致は拒否(`TARGET_PROTECTED`)。全変更で `network:topology` を共有ロックし、時間のかかる準備(WMI 列挙)の後に判定用の表をすべて読み直す。完了を確認できない変更は unknown にし、以後の変更を止める。詳細は [Phase 2B 進捗](phase-2b-progress.md)。
+
+### Bluetooth(Phase 2C)
+
+- 機器は `bt-` + HMAC-SHA256(インストールごとの鍵, `classic`/`le` + 改行 + 小文字化した `DeviceInformation.Id`) の先頭 32 桁(小文字 16 進、全体 35 文字)で識別する。アドレスを含む OS ID を鍵なしでハッシュしない(総当たりで復元できる)。生の OS ID・アドレス・名前を ID や別名の代わりにしない。ID 形式の入力は常に ID として扱い(同じ文字列の別名より優先)、それ以外は `bluetooth` カテゴリの別名だけを受け付ける。
+- `IBluetoothPlatform` は読み取りメソッドしか持たない(ペアリング済みの列挙と無線状態)。読み取りから `FromIdAsync`・GATT・ペアリング・スキャン・無線変更を要求できないことを型で保証し、テストで検査する(Windows が列挙のために内部で何をするかは別問題で、実機で確認するまで断定しない)。各読み取りは Windows アダプター内で 3 秒の期限を持つ(アダプターと無線の 2 段の読み取りも 1 つの期限を共有し、ツールの 5 秒に収める)。送信元ごとに実行中の操作を 1 つに限り、同時の読み取りで共有する(`SharedOperation`: 操作は自分の取消予算を持ち、呼び出し元の取消・待機期限は自分の待機だけを終わらせる。取消を無視する操作でも待機は打ち切られ、実際に終わるまで次を開始しない。無線はアダプターの ID ごと)。失敗は `NetTable<T>` の理由で返す(例外にしない)。
+- 存在(`presence`)・OS の接続フラグ(`connection_state`、プロファイル別ではない)・ペアリングを別の値にする。ペアリング済みを接続済みとしない。
+- 正式 API で完了を確認できない変更(`bluetooth_connect` / `bluetooth_disconnect`)は、疑似実装を作らず `GetAvailability()` が常に `NOT_SUPPORTED` を返すツールとして登録する(ツール画面で利用不可と表示され、既存 DB の同期も保たれる)。詳細は [Phase 2C 進捗](phase-2c-progress.md)。

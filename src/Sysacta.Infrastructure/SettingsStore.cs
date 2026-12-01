@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using static Sysacta.Infrastructure.SysactaDatabase;
 
 namespace Sysacta.Infrastructure;
@@ -157,5 +158,33 @@ public sealed class SettingsStore(SysactaDatabase database, TimeProvider time)
         }
 
         tx.Commit();
+    }
+
+    /// <summary>
+    /// A random secret of <paramref name="length"/> bytes stored under <paramref name="key"/>, created on first use (one
+    /// atomic insert, so concurrent first calls get the same value). Never shown, returned over MCP or exported. A stored
+    /// value of the wrong form is replaced, which only changes ids derived from it.
+    /// </summary>
+    public byte[] GetOrCreateSecret(string key, int length)
+    {
+        using var c = database.Open();
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            ExecuteTx(c, null, "INSERT INTO settings (key, value, updated_at) VALUES ($k, $v, $t) ON CONFLICT (key) DO NOTHING",
+                ("$k", key), ("$v", Convert.ToBase64String(RandomNumberGenerator.GetBytes(length))), ("$t", ToDb(time.GetUtcNow())));
+            using (var cmd = Command(c, "SELECT value FROM settings WHERE key = $k", ("$k", key)))
+            {
+                var stored = cmd.ExecuteScalar() as string;
+                var bytes = new byte[length];
+                if (stored is not null && Convert.TryFromBase64String(stored, bytes, out var written) && written == length)
+                {
+                    return bytes;
+                }
+            }
+
+            ExecuteTx(c, null, "DELETE FROM settings WHERE key = $k", ("$k", key));
+        }
+
+        throw new InvalidOperationException("The secret could not be stored.");
     }
 }

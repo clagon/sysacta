@@ -4,8 +4,10 @@ using CommunityToolkit.Mvvm.Input;
 using Sysacta.Core.Devices;
 using Sysacta.Core.Tools;
 using Sysacta.Core.Tools.Audio;
+using Sysacta.Core.Tools.Bluetooth;
 using Sysacta.Core.Tools.Display;
 using Sysacta.Core.Tools.Network;
+using Sysacta.Core.Tools.SystemMonitoring;
 using Wpf.Ui.Controls;
 
 namespace Sysacta.App.ViewModels;
@@ -14,9 +16,10 @@ namespace Sysacta.App.ViewModels;
 public sealed record DeviceCategory(string Id, string Label);
 
 /// <summary>
-/// Audio devices, displays, network adapters and their aliases. The lists come from <see cref="AudioDeviceCatalog"/>,
-/// <see cref="DisplayCatalog"/> and <see cref="NetworkAdapters"/>, the same code as the list tools. Network adapters are
-/// never enabled or disabled from this page. Display values are read
+/// Audio devices, displays, network adapters, paired Bluetooth devices and their aliases. The lists come from
+/// <see cref="AudioDeviceCatalog"/>, <see cref="DisplayCatalog"/>, <see cref="NetworkAdapters"/> and <see cref="BluetoothDevices"/>,
+/// the same code as the list tools. Network adapters are never enabled or disabled, and Bluetooth devices are never
+/// connected, disconnected or paired from this page. Display values are read
 /// only for the selected display. Aliases are changed only here (never through MCP); nothing is re-bound automatically.
 /// </summary>
 public sealed partial class DevicesViewModel : PageViewModel
@@ -76,13 +79,15 @@ public sealed partial class DevicesViewModel : PageViewModel
     }, "表示モードを元に戻せませんでした");
 
     public IReadOnlyList<DeviceCategory> Categories { get; } =
-        [new(ToolCategories.Audio, "オーディオ"), new(ToolCategories.Display, "ディスプレイ"), new(ToolCategories.Network, "ネットワーク")];
+        [new(ToolCategories.Audio, "オーディオ"), new(ToolCategories.Display, "ディスプレイ"), new(ToolCategories.Network, "ネットワーク"), new(ToolCategories.Bluetooth, "Bluetooth")];
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(EmptyText), nameof(IsNetwork))]
+    [NotifyPropertyChangedFor(nameof(EmptyText), nameof(IsNetwork), nameof(IsBluetooth))]
     private DeviceCategory _category;
 
     public bool IsNetwork => Category.Id == ToolCategories.Network;
+
+    public bool IsBluetooth => Category.Id == ToolCategories.Bluetooth;
 
     public string EmptyText => $"{Category.Label}デバイスがありません。";
 
@@ -170,6 +175,16 @@ public sealed partial class DevicesViewModel : PageViewModel
                     ShowDisplays(list, aliases);
                 }
             }
+            else if (category == ToolCategories.Bluetooth)
+            {
+                // Each OS read is bounded by the platform (a few seconds) and awaited; nothing here requests a scan, connection or pairing.
+                var observed = await Task.Run(() => BluetoothDevices.ObserveAsync(runtime.Bluetooth, runtime.BluetoothIdKey, TimeProvider.System, CancellationToken.None));
+                var (list, aliases) = await Task.Run(() => Listed(category, () => BluetoothDevices.List(observed, runtime.Access)));
+                if (!_loadAgain && Category.Id == category)
+                {
+                    ShowBluetooth(list, aliases);
+                }
+            }
             else
             {
                 var (list, aliases) = await Task.Run(() => Listed(category, () => NetworkAdapters.List(runtime.Network, runtime.Access, DateTimeOffset.UtcNow)));
@@ -237,6 +252,62 @@ public sealed partial class DevicesViewModel : PageViewModel
             Notify(InfoBarSeverity.Warning, "一部の情報を取得できませんでした", $"識別できなかったインターフェース {list.UnidentifiedCount} 件 / 検出 {list.Count} 件{(list.Truncated ? "（表示件数の上限を超えています）" : "")}{(list.AddressesUnavailableReason is null ? "" : "（IP アドレスの一覧が不完全です）")}");
         }
     }
+
+    /// <param name="list">Null when the enumeration failed.</param>
+    internal void ShowBluetooth(BluetoothDeviceListData? list, IReadOnlyList<DeviceAlias> aliases)
+    {
+        Replace(DeviceItem.BuildBluetooth(list, aliases));
+        if (list is null)
+        {
+            Notify(InfoBarSeverity.Error, "Bluetooth 機器を取得できませんでした", "登録済みの別名のみを表示しています。再読み込みしてください。");
+            return;
+        }
+
+        var lines = new List<string>();
+        if (list.ClassicUnavailableReason is { } classic)
+        {
+            lines.Add($"Classic の一覧を取得できませんでした（{ReasonLabel(classic)}）。");
+        }
+
+        if (list.LeUnavailableReason is { } le)
+        {
+            lines.Add($"LE の一覧を取得できませんでした（{ReasonLabel(le)}）。");
+        }
+
+        if (list.Truncated)
+        {
+            lines.Add("表示件数の上限を超えています。");
+        }
+
+        if (list.ClassicUnidentifiedCount + list.LeUnidentifiedCount > 0)
+        {
+            lines.Add($"識別できなかった機器が {list.ClassicUnidentifiedCount + list.LeUnidentifiedCount} 件あります。");
+        }
+
+        var incomplete = lines.Count > 0;
+        if (list.Adapter == BluetoothAdapterPresence.Absent)
+        {
+            lines.Add("この PC の Bluetooth アダプターを確認できませんでした。");
+        }
+        else if (list.RadioState is BluetoothRadioState.Off or BluetoothRadioState.Disabled)
+        {
+            lines.Add("Bluetooth がオフです。ペアリング済みの機器は一覧に表示されます。オンにするには「設定」>「Bluetooth とデバイス」を使います。");
+        }
+
+        if (lines.Count > 0)
+        {
+            Notify(incomplete ? InfoBarSeverity.Warning : InfoBarSeverity.Informational,
+                incomplete ? "一部の機器を取得できませんでした" : "Bluetooth の状態", string.Join('\n', lines));
+        }
+    }
+
+    private static string ReasonLabel(UnavailableReason reason) => reason switch
+    {
+        UnavailableReason.Timeout => "応答がありません",
+        UnavailableReason.PermissionDenied => "アクセスが拒否されました",
+        UnavailableReason.Truncated => "件数が上限を超えています",
+        _ => "取得に失敗しました",
+    };
 
     private void Replace(IReadOnlyList<DeviceItem> items)
     {
@@ -480,6 +551,37 @@ public sealed record DeviceItem(string Id, string Name, string Direction, string
 
         return AddMissing(items, aliases, list is null, list is { UnidentifiedCount: > 0 } or { Truncated: true }, isDisplay: false);
     }
+
+    public static IReadOnlyList<DeviceItem> BuildBluetooth(BluetoothDeviceListData? list, IReadOnlyList<DeviceAlias> aliases)
+    {
+        var items = (list?.Devices ?? []).Select(d => new DeviceItem(
+            d.Id,
+            d.Name ?? "（名前なし）",
+            d.Transport == BluetoothTransport.Classic ? "Bluetooth Classic" : "Bluetooth LE",
+            $"{PresenceLabel(d.Presence)}・{ConnectionLabel(d.ConnectionState)}",
+            "",
+            "ペアリング済み\n接続状態は Windows がこの機器をシステムに接続中と報告しているかを示します（プロファイルごとの状態ではありません）。\n接続・切断は「設定」>「Bluetooth とデバイス」で行います。",
+            "bluetooth_get_state",
+            Found: true,
+            d.Aliases)).ToList();
+
+        var incomplete = list is { Truncated: true } or { ClassicUnidentifiedCount: > 0 } or { LeUnidentifiedCount: > 0 } || list?.ClassicUnavailableReason is not null || list?.LeUnavailableReason is not null;
+        return AddMissing(items, aliases, list is null, incomplete, isDisplay: false);
+    }
+
+    private static string PresenceLabel(BluetoothPresence presence) => presence switch
+    {
+        BluetoothPresence.Present => "検出中",
+        BluetoothPresence.NotPresent => "Windows で未検出",
+        _ => "検出状態不明",
+    };
+
+    private static string ConnectionLabel(BluetoothConnectionState state) => state switch
+    {
+        BluetoothConnectionState.Connected => "接続中",
+        BluetoothConnectionState.Disconnected => "未接続",
+        _ => "接続状態不明",
+    };
 
     private static IEnumerable<string> NetworkLines(NetworkAdapterEntry d)
     {

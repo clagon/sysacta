@@ -202,6 +202,7 @@ public sealed partial class ToolItem : ObservableObject
         AvailabilityText = availability.IsAvailable ? ""
             : Name == "notification_send" ? "通知を登録できないため利用できません。スタートメニューの「Sysacta」がこの Sysacta のものでない場合（別の場所にあるコピーが登録したものを含む）は、そのコピーを使うか、ショートカットを取り除いて Sysacta を再起動してください。"
             : Name == "app_launch" ? "Sysacta を管理者として実行しているため使えません。起動したアプリに管理者権限が引き継がれるのを防ぐためです。標準ユーザーとして Sysacta を起動し直してください。"
+            : Name is "bluetooth_connect" or "bluetooth_disconnect" ? "Bluetooth 機器の接続・切断は提供していません。この PC の「設定」>「Bluetooth とデバイス」から操作してください。"
             : $"この環境では利用できません: {availability.Reason}";
         CanTest = (TestArguments is not null || (_readOnly && !_needsArguments)) && availability.IsAvailable;
     }
