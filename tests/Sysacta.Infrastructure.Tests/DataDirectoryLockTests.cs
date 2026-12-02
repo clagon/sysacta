@@ -76,6 +76,22 @@ public sealed class DataDirectoryLockTests : IDisposable
     }
 
     [Fact]
+    public async Task A_startup_retry_takes_the_directory_once_an_exiting_owner_has_ended_and_fails_closed_otherwise()
+    {
+        var holder = StartHolder();
+        Assert.Equal("held", await FirstLineAsync(holder));
+        Assert.Equal(DataDirectoryLockFailure.InUse,
+            Assert.Throws<DataDirectoryLockException>(() => DataDirectoryLock.Acquire(Dir, TimeSpan.FromMilliseconds(500))).Failure);
+
+        var waiting = Task.Run(() => DataDirectoryLock.Acquire(Dir, TimeSpan.FromSeconds(20)), TestContext.Current.CancellationToken);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(waiting.IsCompleted);
+        holder.StandardInput.Close(); // the owner finishes exiting
+        using var owner = await waiting.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.True(holder.WaitForExit(Wait));
+    }
+
+    [Fact]
     public async Task Of_processes_racing_for_one_directory_exactly_one_owns_it()
     {
         var racers = Enumerable.Range(0, 4).Select(_ => StartHolder()).ToList();

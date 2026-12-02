@@ -47,8 +47,33 @@ public sealed class DataDirectoryLock : IDisposable
 
     public string Directory { get; }
 
-    /// <summary>Creates the directory if needed and takes the lock, or throws <see cref="DataDirectoryLockException"/>.</summary>
-    public static DataDirectoryLock Acquire(string directory)
+    /// <summary>
+    /// Bounded wait at app startup for an owner that is just exiting (the tray's exit releases the single-instance mutex a
+    /// moment before the process ends) or a brief open by another program. Still fails closed after it.
+    /// </summary>
+    public static readonly TimeSpan StartupRetry = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Creates the directory if needed and takes the lock, or throws <see cref="DataDirectoryLockException"/>. While another
+    /// process holds it, retries for at most <paramref name="retryFor"/> (blocking the calling thread; never the UI thread).
+    /// </summary>
+    public static DataDirectoryLock Acquire(string directory, TimeSpan retryFor = default)
+    {
+        var deadline = DateTime.UtcNow + retryFor;
+        while (true)
+        {
+            try
+            {
+                return AcquireOnce(directory);
+            }
+            catch (DataDirectoryLockException ex) when (ex.Failure == DataDirectoryLockFailure.InUse && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(200);
+            }
+        }
+    }
+
+    private static DataDirectoryLock AcquireOnce(string directory)
     {
         try
         {

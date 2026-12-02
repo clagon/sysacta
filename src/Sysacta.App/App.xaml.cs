@@ -15,6 +15,8 @@ public partial class App : Application
     private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromHours(6);
 
     private SingleInstance? _instance;
+    /// <summary>Held for the whole process lifetime, also when startup fails after taking it (S3-008).</summary>
+    private Infrastructure.DataDirectoryLock? _dataLock;
     private SysactaRuntime? _runtime;
     private TrayIcon? _tray;
     private MainWindow? _window;
@@ -55,7 +57,9 @@ public partial class App : Application
         {
             // Ownership of the data directory first (S3-008): nothing is opened, migrated or recovered without it. It is
             // never released: process exit closes the handle, also after a failure below or a hung native call.
-            _runtime = await Task.Run(() => new SysactaRuntime(DataDirectoryLock.Acquire(SysactaDatabase.DefaultDirectory)));
+            _dataLock = await Task.Run(() => DataDirectoryLock.Acquire(SysactaDatabase.DefaultDirectory, DataDirectoryLock.StartupRetry));
+            var owner = _dataLock;
+            _runtime = await Task.Run(() => new SysactaRuntime(owner));
         }
         catch (DataDirectoryLockException ex)
         {

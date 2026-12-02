@@ -46,15 +46,22 @@ public static class AudioTarget
     }
 
     /// <summary>
-    /// An explicit id always wins over an alias (S3-001). An id-form value is never looked up as an alias. Other values are
-    /// first tried as an OS endpoint id (Windows may accept representations outside the reserved form) and fall back to the
-    /// alias only when the OS reports the id unknown; any other failure is returned as is, never resolved to another device.
+    /// An explicit id always wins over an alias (S3-001). An id-form value is never looked up as an alias. A value containing
+    /// '{' (every known endpoint id representation does) is first tried as an OS endpoint id, since Windows may accept
+    /// spellings outside the reserved form, and falls back to the alias only when the OS reports the id unknown; any other
+    /// failure is returned as is, never resolved to another device. Plain aliases ("desk") are not sent to the OS first, so
+    /// they keep working whatever error Windows returns for a non-id string.
     /// </summary>
     private static AudioEndpointState Lookup(IAudioEndpoints endpoints, IDeviceAliases aliases, string device)
     {
         if (DeviceAliasRules.IsIdForm(device) || aliases.Resolve(ToolCategories.Audio, device) is not { } aliased)
         {
             return endpoints.GetEndpoint(device);
+        }
+
+        if (!device.Contains('{', StringComparison.Ordinal))
+        {
+            return endpoints.GetEndpoint(aliased);
         }
 
         try

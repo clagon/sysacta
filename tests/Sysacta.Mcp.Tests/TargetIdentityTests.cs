@@ -80,8 +80,10 @@ public class TargetIdentityTests
         }
 
         InsertLegacyAlias(f, "audio", AudioA, AudioB.ToUpperInvariant());
-        // Not id-form, but equal to an existing endpoint id (an unknown OS representation): the OS lookup decides first.
-        InsertLegacyAlias(f, "audio", AudioA, "hp");
+        // Not id-form, but equal to an existing endpoint id in an unknown OS representation: the OS lookup decides first.
+        const string Unknown = "{stable}.{endpoint-form}";
+        f.AudioDevice.Devices[Unknown] = new(Unknown, "Headset", AudioDirection.Output, AudioDeviceState.Unplugged, null, null);
+        InsertLegacyAlias(f, "audio", AudioA, Unknown.ToUpperInvariant());
 
         var absent = await Call(f, "audio_set_volume", new { level = 10, device = AudioB });
         Assert.Equal(ErrorCodes.TargetNotFound, absent.Error?.Code);
@@ -96,9 +98,9 @@ public class TargetIdentityTests
         Assert.All(f.AudioDevice.MuteCalls, c => Assert.Equal(AudioB, c.Item1));
         Assert.Equal(2, f.AudioDevice.Writes);
 
-        var hp = await Call(f, "audio_get_state", new { device = "hp" });
-        Assert.True(hp.IsSuccess);
-        Assert.Equal("hp", hp.Data!["device"]!["id"]!.GetValue<string>());
+        var unknown = await Call(f, "audio_get_state", new { device = Unknown.ToUpperInvariant() });
+        Assert.True(unknown.IsSuccess);
+        Assert.Equal(Unknown, unknown.Data!["device"]!["id"]!.GetValue<string>());
 
         // An ordinary alias still resolves (case-insensitively), including through the probe of the OS.
         f.Store.SetAlias("audio", AudioA, "desk", [AudioA, AudioB]);
@@ -116,11 +118,23 @@ public class TargetIdentityTests
     {
         await using var f = await ServerFixture.StartAsync();
         f.AudioDevice.Devices[AudioA] = new(AudioA, "Speakers A", AudioDirection.Output, AudioDeviceState.Active, 0.5f, false);
-        f.Store.SetAlias("audio", AudioA, "desk", [AudioA]);
-        f.AudioDevice.OnRead = () => throw new ToolFailureException(ErrorCodes.OsApiError, "synthetic");
+        f.Store.SetAlias("audio", AudioA, "{desk}", [AudioA]);
+        f.AudioDevice.UnknownIdFailure = new ToolFailureException(ErrorCodes.OsApiError, "synthetic"); // the probe of "{desk}" as an id
 
-        Assert.Equal(ErrorCodes.OsApiError, (await Call(f, "audio_set_volume", new { level = 10, device = "desk" })).Error?.Code);
+        Assert.Equal(ErrorCodes.OsApiError, (await Call(f, "audio_set_volume", new { level = 10, device = "{desk}" })).Error?.Code);
         Assert.Equal(0, f.AudioDevice.Writes);
+    }
+
+    [Fact]
+    public async Task A_plain_audio_alias_is_not_sent_to_the_os_as_an_id()
+    {
+        // Review M1: whatever Windows returns for a non-id string, a plain alias keeps resolving.
+        await using var f = await ServerFixture.StartAsync();
+        f.AudioDevice.Devices[AudioA] = new(AudioA, "Speakers A", AudioDirection.Output, AudioDeviceState.Active, 0.5f, false);
+        f.Store.SetAlias("audio", AudioA, "desk", [AudioA]);
+        f.AudioDevice.UnknownIdFailure = new ToolFailureException(ErrorCodes.OsApiError, "synthetic");
+        Assert.True((await Call(f, "audio_set_volume", new { level = 10, device = "desk" })).IsSuccess);
+        Assert.Equal(AudioA, f.AudioDevice.SetCalls.Single().Item1);
     }
 
     [Fact]
