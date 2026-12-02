@@ -51,6 +51,8 @@ MCP tools/call ─▶ RequestGuards (Host/Origin → Bearer認証 → 監査:認
 
 - 名前: `<category>_<verb>_<object>`。カテゴリは `ToolCategories` の定数(`apps` カテゴリだけは spec §7.6 に合わせて `app_` と `process_` の接頭辞を使う。`ToolCategories.NamePrefixes`)。spec §7 の表に名前があればそれを使う。
 - 既定: 日常的で安全なものだけ `DefaultPolicy.On`。停止・切断・画面消失・データ消失の恐れがあれば `Off`。非公開API・未検証の方式は `Experimental`。
+- この版で提供しない変更ツールは `ToolDescriptor.Offered = false` にする(`GetAvailability()` も常に利用不可)。ストアがその有効化・付与を拒否する。**提供に切り替える版では、該当ツールの `tools.enabled` と `client_permissions` を消すマイグレーションを追記すること**(S3-002)。
+- Experimental の `GetAvailability()` は、ツールが有効で呼び出し元が許可されているときだけ呼ばれる(S3-005)。無効な間の表示は「能力未確認」。
 - 読み取り専用か: 状態を一切変えないときだけ `ReadOnly: true`(ロック・pending 監査が省略されるため、迷ったら false)。
 
 ### 2. OS アダプターの契約を Core に定義する
@@ -126,6 +128,7 @@ public sealed class DisplaySetBrightnessTool(IDisplays displays, IDeviceAliases 
 - null 許容(`string?` / `int?`)は配列形式の `type` にならないよう自動変換される: 引数では null を含めない単一の型(省略可能な引数は「省略」で表す)、結果では `anyOf: [{type}, {type: "null"}]`。一部の MCP クライアント(単一 `type` の方言)で拒否されないため。
 - 値は絶対値で受け取る(相対値・トグルを避ける)。`all` などの一括指定は spec §8 で許可されたものだけ。
 - 対象の解決は `ResolveTargetAsync` で行い、別名が解決できない・機器が見つからない場合に別の機器へフォールバックしない(`TARGET_NOT_FOUND`)。
+- ID は別名より優先する(S3-001)。新しいカテゴリの ID 形式は `DeviceAliasRules.IsIdForm` に追加し、その形式の入力を別名として解決しない。別名の一覧・解決は `IDeviceAliases` の `List` / `Resolve` を使う(使えない旧行は返らない)。
 - ロックキーは `"<category>:device:<id>"`。既定デバイスを対象にした場合は `"<category>:default:<direction>:<role>"`（例: `audio:default:output:multimedia`）も含める(参考: `AudioTarget.Resolve`)。複数の役割ロックを取る場合は `ResourceLocks` にまとめて渡し、辞書順取得でデッドロックを防ぐ。既定を対象にした変更ツールは、ロック取得後に `AudioTarget.EnsureStillDefault` 等で現在も既定であることを再確認する。
 - 結果データに秘密・個人ファイル・コマンドライン・環境変数を含めない。
 - 時間がかかる/応答しない可能性がある OS 呼び出しはキャンセル不能でもよい。executor がタイムアウト時に `status: unknown` を返し、処理が終わるまでロックを保持する。
@@ -176,6 +179,8 @@ MCP では `structuredContent` にこの JSON、`content` に同じ JSON テキ�
 | NOTIFICATIONS_DISABLED | Windows の設定・ポリシーで通知が無効(何も送っていない) | 通知アダプター |
 | BUSY | 待機キューが満杯、通知のレート制限(再試行可) | executor / ツール |
 | TIMEOUT / CANCELLED | 実行前なら retryable、実行中なら status=unknown | executor |
+
+**retryable の規約(S3-009)**: `retryable: true` は副作用が起きていないと判断できるときだけ。開始点(`BeginSideEffect`)の前の失敗・取消・タイムアウトは executor が決める。開始点の後は、`partial` / `unknown`・想定外の例外・タイムアウト・`ToolOutcomeUnknownException` を executor が必ず `retryable: false` にする。開始点の後にツールが `ToolFailureException(retryable: true)` を投げてよいのは、OS への書き込みをまだ行っていないことをコードで示せる拒否(ロック下の再確認で `TARGET_CHANGED`、`power_release_gate` の `StillRunning` など)だけで、メッセージに「Nothing was changed」等を明記する。executor はこの宣言をそのまま返す(全変更ツールを 3B-1 で確認し、違反はない。`RetryableContractTests`)。
 | VERIFICATION_FAILED | 変更後の読み戻しが一致しない | ツール |
 | (任意のコード) + status=unknown | 変更を実行した後に失敗し、反映されたか分からない(読み戻し中の切断など) | ツールが `ToolOutcomeUnknownException` を投げる |
 | OS_API_ERROR | OS API の失敗 | アダプター |

@@ -94,11 +94,11 @@ public sealed class BluetoothChangeTool : SysactaTool<BluetoothDeviceArgs, Bluet
 
     public static BluetoothChangeTool Connect(IDeviceAliases aliases) => new(aliases, new("bluetooth_connect", ToolCategories.Bluetooth, "Connect a Bluetooth device",
         "Not available in this version: no official Windows API with a verifiable completion contract connects a paired device. Use Windows Settings > Bluetooth & devices.",
-        DefaultPolicy.Off, false, [], TimeSpan.FromSeconds(30)));
+        DefaultPolicy.Off, false, [], TimeSpan.FromSeconds(30), Offered: false));
 
     public static BluetoothChangeTool Disconnect(IDeviceAliases aliases) => new(aliases, new("bluetooth_disconnect", ToolCategories.Bluetooth, "Disconnect a Bluetooth device",
         "Not available in this version: no official Windows API with a verifiable completion contract disconnects a paired device. Use Windows Settings > Bluetooth & devices.",
-        DefaultPolicy.Off, false, [], TimeSpan.FromSeconds(30)));
+        DefaultPolicy.Off, false, [], TimeSpan.FromSeconds(30), Offered: false));
 
     public override ToolDescriptor Descriptor { get; }
 

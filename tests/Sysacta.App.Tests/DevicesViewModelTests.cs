@@ -31,6 +31,28 @@ public class DevicesViewModelTests
     }
 
     [Fact]
+    public void Stored_aliases_that_are_never_resolved_are_shown_with_a_warning_on_their_device()
+    {
+        // S3-001: rows of an older version (id-form, reserved, or equal to another listed id) stay visible for repair,
+        // on found and missing devices alike; valid aliases carry no warning.
+        var items = DeviceItem.Build(List(), [
+            new("desk", "spk"),
+            new("NET-0123456789ABCDEF0123456789ABCDEF", "spk"),
+            new("Default", "gone"),
+            new("spk", "gone"),
+        ]);
+
+        Assert.Equal(["desk", "NET-0123456789ABCDEF0123456789ABCDEF"], items[0].Aliases);
+        Assert.True(items[0].HasAliasWarning);
+        Assert.Contains("NET-0123456789ABCDEF0123456789ABCDEF", items[0].AliasWarning, StringComparison.Ordinal);
+        Assert.DoesNotContain("desk", items[0].AliasWarning, StringComparison.Ordinal);
+        Assert.False(items[1].Found);
+        Assert.Contains("Default", items[1].AliasWarning, StringComparison.Ordinal);
+        Assert.Contains("spk", items[1].AliasWarning, StringComparison.Ordinal);
+        Assert.False(DeviceItem.Build(List(), [new("desk", "spk")])[0].HasAliasWarning);
+    }
+
+    [Fact]
     public void An_incomplete_or_failed_listing_does_not_claim_a_device_is_gone()
     {
         Assert.Contains("取得できていません", DeviceItem.Build(List(failed: 1), [new("a", "gone")])[1].State, StringComparison.Ordinal);
@@ -87,7 +109,7 @@ public class DevicesViewModelTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows.");
         var directory = Directory.CreateTempSubdirectory("sysacta-displays-").FullName;
-        var runtime = new SysactaRuntime(directory);
+        var runtime = new SysactaRuntime(Infrastructure.DataDirectoryLock.Acquire(directory));
         try
         {
             runtime.Access.SetAlias("audio", "spk", "main", ["spk"]);
@@ -109,6 +131,7 @@ public class DevicesViewModelTests
         finally
         {
             await runtime.DisposeAsync();
+            runtime.DataLock.Dispose();
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try
             {
@@ -149,7 +172,7 @@ public class DevicesViewModelTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows.");
         var directory = Directory.CreateTempSubdirectory("sysacta-devices-").FullName;
-        var runtime = new SysactaRuntime(directory);
+        var runtime = new SysactaRuntime(Infrastructure.DataDirectoryLock.Acquire(directory));
         try
         {
             var vm = new DevicesViewModel(runtime);
@@ -170,6 +193,7 @@ public class DevicesViewModelTests
         finally
         {
             await runtime.DisposeAsync();
+            runtime.DataLock.Dispose();
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try
             {

@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Sysacta.Core.Devices;
 
 /// <summary>User-defined device aliases (spec §8). Unique per category; resolution never falls back to another device.</summary>
@@ -12,8 +14,26 @@ public interface IDeviceAliases
 
 public sealed record DeviceAlias(string Alias, string DeviceId);
 
-public static class DeviceAliasRules
+public static partial class DeviceAliasRules
 {
     /// <summary>Reserved words that can never be aliases.</summary>
     public static readonly IReadOnlySet<string> Reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "all", "default" };
+
+    /// <summary>
+    /// True when <paramref name="value"/> has the form of a device id of any category, in any letter case (S3-001):
+    /// display-/net-/bt- + 32 hex digits, or a Core Audio endpoint id (<c>{0.0.0.00000000}.{GUID}</c>, optionally behind a
+    /// device-path prefix). Such a value is always treated as an id and never resolved as an alias, even when it is not a
+    /// valid id (wrong case, Guid.Empty). This reserves the form only; whether an id exists is decided against the OS.
+    /// </summary>
+    public static bool IsIdForm(string value) => IdForm().IsMatch(value);
+
+    /// <summary>
+    /// False for stored aliases that are never used for resolution: reserved words and id-form values. Rows written by an
+    /// older version are kept (the user renames or removes them on the device page) but are ignored here.
+    /// </summary>
+    public static bool IsUsable(string alias) => !Reserved.Contains(alias) && !IsIdForm(alias);
+
+    [GeneratedRegex(@"^(?:(?:display|net|bt)-[0-9a-f]{32}|(?:[^{}]*\\)?\{[0-9a-f]+(?:\.[0-9a-f]+)*\}\.\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\})\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex IdForm();
 }

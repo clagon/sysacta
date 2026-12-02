@@ -23,8 +23,25 @@ internal sealed class SingleInstance : IDisposable
     {
         // "Local\" = per logon session; the user SID keeps fast-user-switching sessions and other users apart.
         var sid = WindowsIdentity.GetCurrent().User?.Value ?? "unknown";
+        // Throws UnauthorizedAccessException when the objects belong to an instance with another token (e.g. elevated);
+        // the caller refuses to start. Nothing is leaked on a failure half-way.
         var mutex = new Mutex(initiallyOwned: true, $@"Local\Sysacta-{sid}", out var createdNew);
-        var activate = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\Sysacta-{sid}-activate");
+        EventWaitHandle activate;
+        try
+        {
+            activate = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\Sysacta-{sid}-activate");
+        }
+        catch
+        {
+            if (createdNew)
+            {
+                mutex.ReleaseMutex();
+            }
+
+            mutex.Dispose();
+            throw;
+        }
+
         if (!createdNew)
         {
             activate.Set();

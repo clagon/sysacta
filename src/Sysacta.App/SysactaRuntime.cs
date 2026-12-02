@@ -33,10 +33,16 @@ public sealed class SysactaRuntime : IAsyncDisposable
     /// </summary>
     private readonly SemaphoreSlim _serverGate = new(1, 1);
 
-    public SysactaRuntime(string dataDirectory)
+    /// <param name="owner">
+    /// Ownership of the data directory, taken before anything in it is opened (S3-008). The runtime never releases it:
+    /// the app holds it until the process ends, because isolated native calls and late audit writes can outlive
+    /// <see cref="DisposeAsync"/>.
+    /// </param>
+    public SysactaRuntime(DataDirectoryLock owner)
     {
+        DataLock = owner;
+        var dataDirectory = owner.Directory;
         DataDirectory = dataDirectory;
-        Directory.CreateDirectory(dataDirectory);
         Database = new SysactaDatabase(Path.Combine(dataDirectory, "sysacta.db"));
         Database.Migrate();
 
@@ -73,6 +79,9 @@ public sealed class SysactaRuntime : IAsyncDisposable
         typeof(SysactaRuntime).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
 
     public string DataDirectory { get; }
+
+    /// <summary>Held until the process ends; only tests release it (after <see cref="DisposeAsync"/>, with nothing in flight).</summary>
+    internal DataDirectoryLock DataLock { get; }
     public SysactaDatabase Database { get; }
     public AccessStore Access { get; }
     /// <summary>Shared by the audio tools and the device page.</summary>

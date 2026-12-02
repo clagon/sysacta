@@ -324,6 +324,137 @@ public class AudioDefaultDeviceToolTests
         Assert.Single(_writer.Writes);
     }
 
+    /// <summary>S3-013: an input change waits for a running output change (and vice versa); neither sees the other's change as unrequested.</summary>
+    [Theory]
+    [InlineData("output", "spk2", "input", "mic2")]
+    [InlineData("input", "mic2", "output", "spk2")]
+    public async Task Changes_of_both_directions_never_overlap_and_never_report_each_other(string firstDirection, string firstDevice, string secondDirection, string secondDevice)
+    {
+        using var inWrite = new ManualResetEventSlim();
+        using var releaseWrite = new ManualResetEventSlim();
+        _writer.OnWrite = (id, _) =>
+        {
+            if (id == firstDevice)
+            {
+                inWrite.Set();
+                releaseWrite.Wait(CancellationToken.None);
+            }
+        };
+
+        var first = Call(new { device = firstDevice, direction = firstDirection, role = "all" });
+        inWrite.Wait(Ct);
+        var second = Call(new { device = secondDevice, direction = secondDirection, role = "all" });
+        await Task.Delay(100, Ct);
+
+        // The second call waits for the locks: it neither started (no intent record) nor wrote.
+        Assert.False(second.IsCompleted);
+        Assert.DoesNotContain(_writer.Writes, w => w.EndpointId == secondDevice);
+        Assert.Single(_h.Audit.Events, e => e.Outcome == AuditOutcome.Pending);
+
+        releaseWrite.Set();
+        var results = await Task.WhenAll(first, second);
+        Assert.All(results, r =>
+        {
+            Assert.True(r.IsSuccess, r.Error?.Message);
+            Assert.Empty(r.Data!["unrequested_changes"]!.AsArray());
+        });
+        Assert.All(new[] { AudioRole.Console, AudioRole.Multimedia, AudioRole.Communications }, role =>
+        {
+            Assert.Equal("spk2", _audio.GetDefaultEndpointId(AudioDirection.Output, role));
+            Assert.Equal("mic2", _audio.GetDefaultEndpointId(AudioDirection.Input, role));
+        });
+    }
+
+    [Fact]
+    public async Task A_change_waiting_for_the_other_direction_is_refused_without_writing_when_its_grant_is_revoked()
+    {
+        using var inWrite = new ManualResetEventSlim();
+        using var releaseWrite = new ManualResetEventSlim();
+        _writer.OnWrite = (id, _) =>
+        {
+            if (id == "spk2")
+            {
+                inWrite.Set();
+                releaseWrite.Wait(CancellationToken.None);
+            }
+        };
+
+        var output = Call(new { device = "spk2", direction = "output", role = "multimedia" });
+        inWrite.Wait(Ct);
+        var input = Call(new { device = "mic2", direction = "input", role = "multimedia" });
+        // A default-targeted mute of the other direction waits for the same keys.
+        var mute = _h.Executor.ExecuteAsync(_caller, "audio_set_mute", TestJson.Args(new { enabled = false, direction = "input" }), Ct);
+        await Task.Delay(100, Ct);
+        Assert.False(input.IsCompleted);
+        Assert.False(mute.IsCompleted);
+        Assert.Empty(_audio.MuteCalls);
+
+        _h.Store.Grants[("c1", "audio_set_default_device")] = false;
+        releaseWrite.Set();
+
+        Assert.True((await output).IsSuccess);
+        var refused = await input;
+        Assert.Equal(ErrorCodes.PermissionDenied, refused.Error?.Code);
+        Assert.DoesNotContain(_writer.Writes, w => w.EndpointId == "mic2");
+        Assert.True((await mute).IsSuccess);
+        Assert.Equal([("mic", false)], _audio.MuteCalls);
+    }
+
+    /// <summary>S3-005: the experimental capability is never checked for a disabled tool or a caller that may not call it.</summary>
+    [Fact]
+    public async Task The_capability_is_checked_only_for_an_enabled_tool_and_a_permitted_caller()
+    {
+        const string Name = "audio_set_default_device";
+        object args = new { device = "spk2", direction = "output", role = "multimedia" };
+        _h.Store.EnabledTools[Name] = false;
+        var (other, _) = _h.Store.AddClient("c2", "audio_set_volume");
+        var (revoked, _) = _h.Store.AddClient("c3", Name);
+        _h.Store.Revoke("c3");
+        _h.Store.EnabledTools[Name] = false;
+
+        Assert.DoesNotContain(_h.Executor.ListTools(_caller), t => t.Name == Name);
+        Assert.DoesNotContain(_h.Executor.ListTools(Caller.LocalConsole), t => t.Name == Name);
+        Assert.Equal(ErrorCodes.ToolDisabled, (await Call(args)).Error?.Code);
+        Assert.Equal(ErrorCodes.ToolDisabled, (await _h.Executor.ExecuteAsync(Caller.LocalConsole, Name, TestJson.Args(args), Ct)).Error?.Code);
+        Assert.Equal(0, _writer.AvailabilityChecks);
+
+        // Enabled, but not for these callers.
+        _h.Store.EnabledTools[Name] = true;
+        Assert.DoesNotContain(_h.Executor.ListTools(other), t => t.Name == Name);
+        Assert.Equal(ErrorCodes.PermissionDenied, (await _h.Executor.ExecuteAsync(other, Name, TestJson.Args(args), Ct)).Error?.Code);
+        Assert.Equal(ErrorCodes.PermissionDenied, (await _h.Executor.ExecuteAsync(revoked, Name, TestJson.Args(args), Ct)).Error?.Code);
+        Assert.Equal(0, _writer.AvailabilityChecks);
+
+        // Enabled and permitted: checked, and a missing capability is a structured refusal before any write.
+        _writer.Availability = ToolAvailability.Unavailable(ErrorCodes.NotSupported, "not supported");
+        Assert.DoesNotContain(_h.Executor.ListTools(_caller), t => t.Name == Name);
+        Assert.Equal(ErrorCodes.NotSupported, (await Call(args)).Error?.Code);
+        Assert.True(_writer.AvailabilityChecks > 0);
+        Assert.Empty(_writer.Writes);
+
+        _writer.Availability = ToolAvailability.Available;
+        Assert.Contains(_h.Executor.ListTools(_caller), t => t.Name == Name);
+        Assert.True((await Call(args)).IsSuccess);
+    }
+
+    /// <summary>Ordinary tools keep their order: an unavailable tool is NOT_SUPPORTED even when disabled.</summary>
+    [Fact]
+    public async Task Ordinary_tools_still_report_unavailability_first()
+    {
+        var unavailable = new Harness(_ => [new UnavailableVolumeTool()]);
+        Assert.Equal(ErrorCodes.NotSupported, (await unavailable.Executor.ExecuteAsync(Caller.LocalConsole, "audio_get_thing", TestJson.Args(new { value = 1 }), Ct)).Error?.Code);
+    }
+
+    private sealed class UnavailableVolumeTool : SysactaTool<EchoArgs, EchoData>
+    {
+        public override ToolDescriptor Descriptor { get; } = new("audio_get_thing", ToolCategories.Audio, "x", "x", DefaultPolicy.On, true, []);
+
+        public override ToolAvailability GetAvailability() => ToolAvailability.Unavailable(ErrorCodes.NotSupported, "no");
+
+        protected override Task<ToolOutcome<EchoData>> ExecuteAsync(EchoArgs args, ToolExecution execution, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException();
+    }
+
     [Fact]
     public async Task Concurrent_all_and_single_role_calls_do_not_deadlock()
     {

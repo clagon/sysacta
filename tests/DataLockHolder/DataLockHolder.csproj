@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A separate process that owns a test data directory, for the cross-process ownership tests (S3-008). Never part of the product. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="Xunit" />
+    <ProjectReference Include="..\..\src\Sysacta.Infrastructure\Sysacta.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

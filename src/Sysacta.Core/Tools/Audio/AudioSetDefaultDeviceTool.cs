@@ -86,12 +86,14 @@ public sealed class AudioSetDefaultDeviceTool(
             throw new ToolFailureException(ErrorCodes.DeviceDisconnected, "The specified audio device is not active.");
         }
 
-        // Lock the target device plus all three role keys for the direction so any default-targeted operation
-        // serializes with this call even if the undocumented API couples roles internally.
+        // Lock the target device plus all six role keys (both directions), S3-013: every change reads back all six roles
+        // and treats a change it did not request as an unexpected coupling, so two changes of different directions must
+        // never overlap. Default-targeted volume/mute calls of either direction serialize with it through the same keys.
+        // ResourceLocks takes the keys in a fixed order. Changes made outside Sysacta cannot be excluded.
         string[] keys =
         [
             AudioTarget.DeviceKey(state.Id),
-            .. AllRoles.Select(r => AudioTarget.DefaultRoleKey(args.Direction, r)),
+            .. Enum.GetValues<AudioDirection>().SelectMany(d => AllRoles.Select(r => AudioTarget.DefaultRoleKey(d, r))),
         ];
         return ValueTask.FromResult(new ToolTarget(keys, state.Id));
     }

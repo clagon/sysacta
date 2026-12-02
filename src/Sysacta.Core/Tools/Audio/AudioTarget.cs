@@ -36,14 +36,35 @@ public static class AudioTarget
             throw new ToolFailureException(ErrorCodes.InvalidArgument, "Reserved device names such as 'all' or 'default' are not supported; omit 'device' to use the default device.");
         }
 
-        var id = aliases.Resolve(ToolCategories.Audio, device) ?? device;
-        var state = endpoints.GetEndpoint(id);
+        var state = Lookup(endpoints, aliases, device);
         if (state.Direction != direction)
         {
             throw new ToolFailureException(ErrorCodes.TargetNotFound, $"The specified device is not an {Name(direction)} device.");
         }
 
         return state;
+    }
+
+    /// <summary>
+    /// An explicit id always wins over an alias (S3-001). An id-form value is never looked up as an alias. Other values are
+    /// first tried as an OS endpoint id (Windows may accept representations outside the reserved form) and fall back to the
+    /// alias only when the OS reports the id unknown; any other failure is returned as is, never resolved to another device.
+    /// </summary>
+    private static AudioEndpointState Lookup(IAudioEndpoints endpoints, IDeviceAliases aliases, string device)
+    {
+        if (DeviceAliasRules.IsIdForm(device) || aliases.Resolve(ToolCategories.Audio, device) is not { } aliased)
+        {
+            return endpoints.GetEndpoint(device);
+        }
+
+        try
+        {
+            return endpoints.GetEndpoint(device);
+        }
+        catch (ToolFailureException ex) when (ex.Code == ErrorCodes.TargetNotFound)
+        {
+            return endpoints.GetEndpoint(aliased);
+        }
     }
 
     /// <summary>

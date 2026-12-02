@@ -114,6 +114,15 @@ public sealed class SysactaDatabase
         UPDATE registered_apps SET allowed = 0;
         CREATE UNIQUE INDEX ux_registered_apps_file ON registered_apps (volume_serial, file_id) WHERE kind IS NOT NULL;
         """,
+
+        // v4: S3-002. The change tools this version does not offer (ToolDescriptor.Offered = false) start disabled and
+        // ungranted, so a value saved by an earlier version can never take effect. Only these rows change; other tools,
+        // clients, tokens and settings are kept. A version that starts offering one of them must append its own reset
+        // (enabled = 0, grants deleted) for that tool when it does: this one does not cover saves made after it ran.
+        """
+        UPDATE tools SET enabled = 0 WHERE tool_name IN ('network_set_adapter_enabled', 'bluetooth_connect', 'bluetooth_disconnect');
+        DELETE FROM client_permissions WHERE tool_name IN ('network_set_adapter_enabled', 'bluetooth_connect', 'bluetooth_disconnect');
+        """,
     ];
 
     private readonly string _connectionString;

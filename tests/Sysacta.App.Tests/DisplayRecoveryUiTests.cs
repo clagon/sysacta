@@ -64,6 +64,68 @@ public class DisplayRecoveryUiTests
     }
 
     [Fact]
+    public void Tools_that_are_not_offered_are_never_enabled_or_granted_from_the_console_but_can_be_turned_off()
+    {
+        // S3-002. Switches, the bulk action and the client switch all refuse; a value left by an older version can be removed.
+        var tools = new ToolsViewModel(null!);
+        var change = new ToolItem(tools, new Sysacta.Core.Tools.Network.NetworkSetAdapterEnabledTool(null!, null!, null!), enabled: false);
+        new ToolCategoryGroup("ネットワーク", [change]).EnableAllCommand.Execute(null);
+        Assert.False(change.IsEnabled);
+        change.IsEnabled = true;
+        Assert.False(change.IsEnabled);
+        Assert.False(change.IsOffered);
+        Assert.Contains("提供していません", change.AvailabilityText, StringComparison.Ordinal);
+
+        var clients = new ClientsViewModel(null!);
+        var refused = new PermissionItem(clients, "c1", "bluetooth_connect", "Connect", globallyEnabled: false, allowed: false, offered: false);
+        Assert.False(refused.CanChange);
+        refused.IsAllowed = true;
+        Assert.False(refused.IsAllowed);
+        Assert.Contains("提供していない", refused.Note, StringComparison.Ordinal);
+
+        var legacy = new PermissionItem(clients, "c1", "bluetooth_connect", "Connect", globallyEnabled: false, allowed: true, offered: false);
+        Assert.True(legacy.CanChange); // revoking is always possible
+    }
+
+    private sealed class CountingWriter(ToolAvailability availability) : Sysacta.Core.Tools.Audio.IAudioDefaultEndpointWriter
+    {
+        public int Checks;
+
+        public ToolAvailability GetAvailability()
+        {
+            Checks++;
+            return availability;
+        }
+
+        public Sysacta.Core.Tools.Audio.IAudioDefaultEndpointChange Open() => throw new InvalidOperationException();
+    }
+
+    [Fact]
+    public void A_disabled_experimental_tool_is_shown_unchecked_without_a_capability_check_and_can_always_be_enabled_or_disabled()
+    {
+        // S3-005
+        var tools = new ToolsViewModel(null!);
+        var writer = new CountingWriter(ToolAvailability.Unavailable(ErrorCodes.NotSupported, "no"));
+        var tool = new Sysacta.Core.Tools.Audio.AudioSetDefaultDeviceTool(null!, null!, writer);
+
+        var disabled = new ToolItem(tools, tool, enabled: false);
+        new ToolCategoryGroup("オーディオ", [disabled]).EnableAllCommand.Execute(null);
+        Assert.Equal(0, writer.Checks);
+        Assert.True(disabled.IsCapabilityUnchecked);
+        Assert.False(disabled.IsEnabled); // never enabled in bulk
+        Assert.True(disabled.CanToggle);
+        Assert.False(disabled.CanTest);
+        Assert.Contains("まだ確認していません", disabled.AvailabilityText, StringComparison.Ordinal);
+
+        // Enabled: checked; unavailable, but it can still be turned off.
+        var enabled = new ToolItem(tools, tool, enabled: true);
+        Assert.Equal(1, writer.Checks);
+        Assert.False(enabled.IsCapabilityUnchecked);
+        Assert.False(enabled.IsAvailable);
+        Assert.True(enabled.CanToggle);
+    }
+
+    [Fact]
     public void Enable_all_in_power_enables_only_reads_and_lock_and_every_power_change_has_a_caution()
     {
         var tools = new ToolsViewModel(null!);

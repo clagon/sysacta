@@ -140,7 +140,7 @@
                         <TextBlock Style="{StaticResource Caption}" Text="{Binding Title}" />
                         <TextBlock Foreground="{DynamicResource SystemFillColorCautionBrush}" FontSize="12" Text="{Binding Note}" TextWrapping="Wrap" />
                       </StackPanel>
-                      <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsChecked="{Binding IsAllowed}" AutomationProperties.Name="{Binding ToolName}" />
+                      <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsChecked="{Binding IsAllowed}" IsEnabled="{Binding CanChange}" AutomationProperties.Name="{Binding ToolName}" />
                     </Grid>
                   </Border>
                 </DataTemplate>

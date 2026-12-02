@@ -21,6 +21,10 @@ public sealed record IssuedClient(ClientRecord Client, string Token);
 public sealed class AccessStore(SysactaDatabase database, TimeProvider time, AuthorizationGate gate) : IAccessStore, IDeviceAliases
 {
     private static readonly TimeSpan LastUsedResolution = TimeSpan.FromMinutes(1);
+    private const string NotOfferedMessage = "この版では提供していないツールは、有効にすることも許可することもできません。";
+
+    /// <summary>Tools of this build with <see cref="ToolDescriptor.Offered"/> false, from <see cref="SyncTools"/> (S3-002).</summary>
+    private volatile IReadOnlySet<string> _notOffered = new HashSet<string>(StringComparer.Ordinal);
 
     // ---- IAccessStore (pipeline, read side) ----
 
@@ -67,13 +71,15 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
     /// </summary>
     public void SyncTools(IEnumerable<ToolDescriptor> tools, string appVersion)
     {
+        var all = tools.ToList();
+        _notOffered = all.Where(t => !t.Offered).Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         using var update = gate.BeginUpdate();
         using var c = database.Open();
         using var tx = c.BeginTransaction();
         var fresh = Convert.ToInt64(ScalarTx(c, tx, "SELECT COUNT(*) FROM tools")) == 0;
-        foreach (var tool in tools)
+        foreach (var tool in all)
         {
-            var enabled = fresh && tool.DefaultPolicy == DefaultPolicy.On;
+            var enabled = fresh && tool.DefaultPolicy == DefaultPolicy.On && tool.Offered;
             ExecuteTx(c, tx, "INSERT OR IGNORE INTO tools (tool_name, enabled, first_seen_version) VALUES ($n, $e, $v)",
                 ("$n", tool.Name), ("$e", enabled ? 1 : 0), ("$v", appVersion));
         }
@@ -81,8 +87,10 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         tx.Commit();
     }
 
+    /// <summary>Disabling always works; enabling a tool this version does not offer is refused (S3-002).</summary>
     public void SetToolEnabled(string toolName, bool enabled)
     {
+        RefuseNotOffered(enabled ? [toolName] : []);
         using var update = gate.BeginUpdate();
         using var c = database.Open();
         if (Execute(c, "UPDATE tools SET enabled = $e WHERE tool_name = $n", ("$e", enabled ? 1 : 0), ("$n", toolName)) == 0)
@@ -95,6 +103,8 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
 
     public IssuedClient IssueClient(string name, DateTimeOffset? expiresAt, IEnumerable<string> grantedTools)
     {
+        var grants = grantedTools.Distinct(StringComparer.Ordinal).ToList();
+        RefuseNotOffered(grants);
         using var update = gate.BeginUpdate();
         name = ValidateName(name);
         var (token, hash) = ClientTokens.Generate();
@@ -103,7 +113,7 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         using var tx = c.BeginTransaction();
         ExecuteTx(c, tx, "INSERT INTO clients (id, name, token_hash, created_at, expires_at) VALUES ($id, $n, $h, $c, $e)",
             ("$id", client.Id), ("$n", client.Name), ("$h", hash), ("$c", ToDb(client.CreatedAt)), ("$e", ToDb(expiresAt)));
-        foreach (var tool in grantedTools.Distinct(StringComparer.Ordinal))
+        foreach (var tool in grants)
         {
             ExecuteTx(c, tx, "INSERT INTO client_permissions (client_id, tool_name, allowed) VALUES ($c, $t, 1)", ("$c", client.Id), ("$t", tool));
         }
@@ -177,23 +187,45 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         return set;
     }
 
+    /// <summary>Revoking always works; granting a tool this version does not offer is refused (S3-002).</summary>
     public void SetClientGrant(string clientId, string toolName, bool allowed)
     {
+        RefuseNotOffered(allowed ? [toolName] : []);
         using var update = gate.BeginUpdate();
         using var c = database.Open();
         Execute(c, "INSERT INTO client_permissions (client_id, tool_name, allowed) VALUES ($c, $t, $a) ON CONFLICT (client_id, tool_name) DO UPDATE SET allowed = excluded.allowed",
             ("$c", clientId), ("$t", toolName), ("$a", allowed ? 1 : 0));
     }
 
+    /// <summary>The single write boundary for S3-002: the console's switches, bulk actions and presets all end here.</summary>
+    private void RefuseNotOffered(IEnumerable<string> toolNames)
+    {
+        var notOffered = _notOffered;
+        if (toolNames.Any(notOffered.Contains))
+        {
+            throw new InvalidOperationException(NotOfferedMessage);
+        }
+    }
+
     // ---- Device aliases ----
 
+    // Rows that are not usable as aliases (id-form or reserved, written by an older version) are kept for the device page
+    // (ListStored) but never resolved or listed to clients (S3-001).
     public string? Resolve(string category, string alias)
     {
+        if (!DeviceAliasRules.IsUsable(alias))
+        {
+            return null;
+        }
+
         using var c = database.Open();
         return Scalar(c, "SELECT device_id FROM device_aliases WHERE category = $c AND alias = $a", ("$c", category), ("$a", alias)) as string;
     }
 
-    public IReadOnlyList<DeviceAlias> List(string category)
+    public IReadOnlyList<DeviceAlias> List(string category) => [.. ListStored(category).Where(a => DeviceAliasRules.IsUsable(a.Alias))];
+
+    /// <summary>Every stored alias row of the category, including unusable ones, for the device page (console only).</summary>
+    public IReadOnlyList<DeviceAlias> ListStored(string category)
     {
         using var c = database.Open();
         using var cmd = Command(c, "SELECT alias, device_id FROM device_aliases WHERE category = $c ORDER BY alias", ("$c", category));
@@ -250,14 +282,15 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
             throw new ArgumentException("「all」と「default」は予約語のため別名にできません。");
         }
 
-        // An id-shaped alias would never be used (an id-shaped input is an id) or could shadow an id that appears later.
-        if (Core.Tools.Bluetooth.BluetoothDevices.IsId(alias) || Core.Tools.Network.NetworkAdapters.ParseId(alias) is not null)
+        // An id-form alias of any category, in any case, would never be used (an id-form input is an id) or could shadow an
+        // id that appears later (S3-001).
+        if (DeviceAliasRules.IsIdForm(alias))
         {
             throw new ArgumentException("デバイスIDの形式の文字列は別名にできません。");
         }
 
         // Ids already registered count as known even while their device is not connected.
-        if (knownDeviceIds.Concat(List(category).Select(a => a.DeviceId)).Contains(alias, StringComparer.OrdinalIgnoreCase))
+        if (knownDeviceIds.Concat(ListStored(category).Select(a => a.DeviceId)).Contains(alias, StringComparer.OrdinalIgnoreCase))
         {
             throw new ArgumentException("デバイスIDと同じ文字列は別名にできません。");
         }

@@ -28,7 +28,13 @@ public class BluetoothServerTests
         Assert.All(Reads, n => Assert.True(f.Store.IsToolEnabled(n), n));
         Assert.All(Changes, n => Assert.False(f.Store.IsToolEnabled(n), n));
 
-        await using var client = await f.ClientAsync(f.Issue([.. Reads, .. Changes]).Token);
+        var issued = f.Issue(Reads);
+        foreach (var n in Changes)
+        {
+            f.PlantStoredPermission(n, issued);
+        }
+
+        await using var client = await f.ClientAsync(issued.Token);
         var tools = (await client.ListToolsAsync(cancellationToken: Ct)).Where(t => t.Name.StartsWith("bluetooth_", StringComparison.Ordinal)).ToList();
         Assert.Equal(Reads.Order(), tools.Select(t => t.Name).Order());
         Assert.All(tools, t =>
@@ -64,8 +70,16 @@ public class BluetoothServerTests
     public async Task Change_tools_stay_hidden_and_refused_when_enabled_and_granted_and_never_reach_the_os()
     {
         await using var f = await ServerFixture.StartAsync(includeBluetooth: true);
-        await Task.Run(() => { foreach (var n in Changes) f.Store.SetToolEnabled(n, true); }, Ct);
-        await using (var client = await f.ClientAsync(f.Issue([.. Reads, .. Changes]).Token))
+        // The store refuses both (S3-002); values left by an older version are planted directly.
+        Assert.All(Changes, n => Assert.Throws<InvalidOperationException>(() => f.Store.SetToolEnabled(n, true)));
+        Assert.Throws<InvalidOperationException>(() => f.Issue([.. Reads, .. Changes]));
+        var issued = f.Issue(Reads);
+        foreach (var n in Changes)
+        {
+            f.PlantStoredPermission(n, issued);
+        }
+
+        await using (var client = await f.ClientAsync(issued.Token))
         {
             Assert.DoesNotContain(await client.ListToolsAsync(cancellationToken: Ct), t => Changes.Contains(t.Name));
             foreach (var n in Changes)
@@ -97,7 +111,13 @@ public class BluetoothServerTests
     {
         const string Secret = "SYNTHETICSECRETbtdevice9";
         await using var f = await ServerFixture.StartAsync(includeBluetooth: true);
-        await using var client = await f.ClientAsync(f.Issue([.. Reads, .. Changes]).Token);
+        var issued = f.Issue(Reads);
+        foreach (var n in Changes)
+        {
+            f.PlantStoredPermission(n, issued);
+        }
+
+        await using var client = await f.ClientAsync(issued.Token);
         var list = Structured(await client.CallToolAsync("bluetooth_list_devices", cancellationToken: Ct)).GetRawText();
         Assert.Contains("Desk Headphones", list, StringComparison.Ordinal); // the read contract
         Assert.False((await client.CallToolAsync("bluetooth_get_state", Device(FakeBluetooth.Headphones), cancellationToken: Ct)).IsError);

@@ -49,7 +49,7 @@ public sealed class NetworkSetAdapterEnabledTool(INetworkPlatform platform, IDev
 
     public override ToolDescriptor Descriptor { get; } = new("network_set_adapter_enabled", ToolCategories.Network, "Enable or disable a network adapter",
         "DANGEROUS: changes the administrative state of one physical wired or Wi-Fi adapter through MSFT_NetAdapter Enable/Disable and verifies it by reading the state back. Requires Sysacta to be started as administrator. Disabling is allowed only for an adapter that is not in use: link down and media disconnected, no IP address, no route and no stacked interface; active adapters, the adapters of the current connection, loopback, VPN/tunnel (e.g. Tailscale), Hyper-V/WSL and other virtual adapters are refused with blocked_reason. Enabling may change routes and VPN behaviour; connectivity is never guaranteed. Recover from Windows Settings > Network & internet on the PC itself.",
-        DefaultPolicy.Off, false, ["enabled"], TimeSpan.FromSeconds(15));
+        DefaultPolicy.Off, false, ["enabled"], TimeSpan.FromSeconds(15), Offered: offered);
 
     public override ToolAvailability GetAvailability() => !offered
         ? ToolAvailability.Unavailable(ErrorCodes.NotSupported, NotOfferedMessage)

@@ -274,7 +274,16 @@ public sealed class FakeDefaultEndpointWriter(FakeAudioEndpoints audio) : IAudio
     private int _openHandles;
     public int OpenHandles => Volatile.Read(ref _openHandles);
 
-    public ToolAvailability GetAvailability() => Availability;
+    private int _availabilityChecks;
+
+    /// <summary>Capability checks (in production: loading the undocumented COM class).</summary>
+    public int AvailabilityChecks => Volatile.Read(ref _availabilityChecks);
+
+    public ToolAvailability GetAvailability()
+    {
+        Interlocked.Increment(ref _availabilityChecks);
+        return Availability;
+    }
 
     public IAudioDefaultEndpointChange Open()
     {

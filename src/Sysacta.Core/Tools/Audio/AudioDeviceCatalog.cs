@@ -43,7 +43,9 @@ public static class AudioDeviceCatalog
             }
         }
 
-        var byDevice = aliases.List(ToolCategories.Audio).ToLookup(a => a.DeviceId, a => a.Alias, StringComparer.OrdinalIgnoreCase);
+        // An alias spelled like a listed endpoint id never resolves to its own device (the id wins), so it is not offered (S3-001).
+        var ids = list.Items.Select(e => e.State.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var byDevice = aliases.List(ToolCategories.Audio).Where(a => !ids.Contains(a.Alias)).ToLookup(a => a.DeviceId, a => a.Alias, StringComparer.OrdinalIgnoreCase);
         var devices = list.Items.Select(entry =>
         {
             var s = entry.State;

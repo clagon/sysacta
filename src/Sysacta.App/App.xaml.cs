@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using Sysacta.App.Platform;
@@ -23,7 +24,19 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        _instance = SingleInstance.TryAcquire(() => Dispatcher.BeginInvoke(() => ShowMainWindow()));
+        try
+        {
+            _instance = SingleInstance.TryAcquire(() => Dispatcher.BeginInvoke(() => ShowMainWindow()));
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or WaitHandleCannotBeOpenedException or IOException)
+        {
+            // The session's objects belong to an instance with another privilege level (or cannot be created): never
+            // touch that instance or the data, just explain.
+            System.Windows.MessageBox.Show(StartupText.OtherInstance, "Sysacta", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Shutdown(1);
+            return;
+        }
+
         if (_instance is null)
         {
             Shutdown();
@@ -40,7 +53,16 @@ public partial class App : Application
 
         try
         {
-            _runtime = await Task.Run(() => new SysactaRuntime(SysactaDatabase.DefaultDirectory));
+            // Ownership of the data directory first (S3-008): nothing is opened, migrated or recovered without it. It is
+            // never released: process exit closes the handle, also after a failure below or a hung native call.
+            _runtime = await Task.Run(() => new SysactaRuntime(DataDirectoryLock.Acquire(SysactaDatabase.DefaultDirectory)));
+        }
+        catch (DataDirectoryLockException ex)
+        {
+            System.Windows.MessageBox.Show(StartupText.ForLockFailure(ex.Failure), "Sysacta", MessageBoxButton.OK, MessageBoxImage.Warning);
+            _instance.Dispose();
+            Shutdown(1);
+            return;
         }
         catch (Exception ex)
         {

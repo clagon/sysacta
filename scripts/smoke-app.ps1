@@ -91,6 +91,31 @@ try {
     Write-Host "Restart with a saved Dark theme completes startup (server running)."
     if ((Get-FileHash $shortcut).Hash -ne $placeholder) { throw "The app overwrote a Start menu file it does not own." }
     Write-Host "A foreign notification shortcut was left unchanged."
+
+    # S3-008: a launch that cannot own the data directory (held here by this script, as an instance in another session
+    # or with another privilege level holds it) must refuse before opening the database: a pending intent stays pending.
+    $app.Kill(); $app.WaitForExit(10000) | Out-Null
+    Wait-Until { (Get-Status) -eq $null } "port released before the ownership check" 15
+    $db = Join-Path $data "sysacta.db"
+    python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('insert into audit_events (request_id,timestamp_utc,source,tool_name,result,size_bytes) values (?,?,?,?,?,0)',sys.argv[2:7]); c.commit()" $db smoke-pending 2026-01-01T00:00:00.0000000Z mcp audio_set_volume pending
+    if ($LASTEXITCODE -ne 0) { throw "Could not seed the pending intent." }
+    $lock = [IO.File]::Open((Join-Path $data "sysacta.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $blocked = Start-Process -FilePath $Exe -ArgumentList "--minimized" -PassThru
+        Start-Sleep -Seconds 8 # it shows a fixed message box and waits; it must never reach the server or the database
+        if ((Get-Status) -ne $null) { throw "A launch without ownership of the data directory started the server." }
+        if ($blocked.HasExited -and $blocked.ExitCode -ne 1) { throw "The refused launch exited with $($blocked.ExitCode)." }
+        if (-not $blocked.HasExited) { $blocked.Kill(); $blocked.WaitForExit(10000) | Out-Null }
+        $state = python -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('select result from audit_events where request_id=?',(sys.argv[2],)).fetchone()[0])" $db smoke-pending
+        if ($state -ne "pending") { throw "The refused launch changed the database (pending intent is now '$state')." }
+    } finally { $lock.Dispose() }
+    Write-Host "A launch without ownership of the data directory refused to start and left the database unchanged."
+
+    $app = Start-Process -FilePath $Exe -ArgumentList "--minimized" -PassThru
+    Wait-Until { if ($app.HasExited) { throw "Sysacta exited early ($($app.ExitCode))." }; (Get-Status) -eq 401 } "server after the owner released the data directory"
+    $state = python -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('select result from audit_events where request_id=?',(sys.argv[2],)).fetchone()[0])" $db smoke-pending
+    if ($state -ne "unknown") { throw "The next owner did not recover the interrupted intent ('$state')." }
+    Write-Host "The next launch took ownership (an empty lock file left behind is no obstacle) and recovered the intent as unknown."
 }
 finally {
     if (-not $app.HasExited) { $app.Kill(); $app.WaitForExit(10000) | Out-Null }
