@@ -1,0 +1,14 @@
+{
+  "name": "sysacta-ci-mcp-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Independent MCP client used by scripts/smoke-app.ps1 on CI.",
+  "type": "module",
+  "engines": {
+    "node": "24.23.0",
+    "npm": "11.21.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

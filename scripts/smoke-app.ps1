@@ -70,15 +70,7 @@ try {
     python -c $seed (Join-Path $data "sysacta.db") $hash $now
     if ($LASTEXITCODE -ne 0) { throw "Could not seed the test client." }
 
-    $clientDir = Join-Path ([IO.Path]::GetTempPath()) "sysacta-mcp-client"
-    New-Item -ItemType Directory -Force $clientDir | Out-Null
-    Copy-Item (Join-Path $PSScriptRoot "ci/mcp-client.mjs") $clientDir
-    Push-Location $clientDir
-    try {
-        npm install --no-save --silent "@modelcontextprotocol/sdk@1.32.2" | Out-Null
-        node mcp-client.mjs $url $token
-        if ($LASTEXITCODE -ne 0) { throw "TypeScript MCP client check failed." }
-    } finally { Pop-Location }
+    & (Join-Path $PSScriptRoot "ci/run-mcp-client.ps1") -Url $url -Token $token
     Write-Host "Independent MCP client (TypeScript SDK) connected with a Bearer token."
 
     # Regression: a saved Light/Dark theme used to abort startup before the tray and the server were created.
