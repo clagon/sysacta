@@ -46,33 +46,20 @@ public static class AudioTarget
     }
 
     /// <summary>
-    /// An explicit id always wins over an alias (S3-001). An id-form value is never looked up as an alias. A value containing
-    /// '{' (every known endpoint id representation does) is first tried as an OS endpoint id, since Windows may accept
-    /// spellings outside the reserved form, and falls back to the alias only when the OS reports the id unknown; any other
-    /// failure is returned as is, never resolved to another device. Plain aliases ("desk") are not sent to the OS first, so
-    /// they keep working whatever error Windows returns for a non-id string.
+    /// An explicit id always wins over an alias (S3-001). An id candidate (id form or any value with braces, which every known
+    /// endpoint id representation has) is only ever looked up as an id: if the OS does not find it, or fails, the call fails
+    /// and never falls back to an alias or the default. Anything else is looked up as an alias first; plain aliases ("desk")
+    /// are never sent to the OS as ids, so they keep working whatever Windows returns for a non-id string.
     /// </summary>
-    private static AudioEndpointState Lookup(IAudioEndpoints endpoints, IDeviceAliases aliases, string device)
-    {
-        if (DeviceAliasRules.IsIdForm(device) || aliases.Resolve(ToolCategories.Audio, device) is not { } aliased)
-        {
-            return endpoints.GetEndpoint(device);
-        }
-
-        if (!device.Contains('{', StringComparison.Ordinal))
-        {
-            return endpoints.GetEndpoint(aliased);
-        }
-
-        try
-        {
-            return endpoints.GetEndpoint(device);
-        }
-        catch (ToolFailureException ex) when (ex.Code == ErrorCodes.TargetNotFound)
-        {
-            return endpoints.GetEndpoint(aliased);
-        }
-    }
+    /// <remarks>
+    /// Endpoint ids are opaque (Microsoft Learn: Endpoint ID Strings). An id without braces, if Windows ever produced one,
+    /// could be shadowed by an equal alias; registration rejects every id the OS lists (all states), so this needs a device
+    /// never seen when the alias was registered. Not observed; recorded as a residual risk (docs/phase-3b-1-progress.md).
+    /// </remarks>
+    private static AudioEndpointState Lookup(IAudioEndpoints endpoints, IDeviceAliases aliases, string device) =>
+        !DeviceAliasRules.IsIdForm(device) && aliases.Resolve(ToolCategories.Audio, device) is { } aliased
+            ? endpoints.GetEndpoint(aliased)
+            : endpoints.GetEndpoint(device);
 
     /// <summary>
     /// Re-verifies under the resource lock that a default-targeted call still targets the current multimedia default.

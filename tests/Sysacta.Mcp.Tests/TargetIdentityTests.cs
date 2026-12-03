@@ -80,7 +80,7 @@ public class TargetIdentityTests
         }
 
         InsertLegacyAlias(f, "audio", AudioA, AudioB.ToUpperInvariant());
-        // Not id-form, but equal to an existing endpoint id in an unknown OS representation: the OS lookup decides first.
+        // Equal to an existing endpoint id in an unknown (not reserved) OS representation: braces make it an id candidate.
         const string Unknown = "{stable}.{endpoint-form}";
         f.AudioDevice.Devices[Unknown] = new(Unknown, "Headset", AudioDirection.Output, AudioDeviceState.Unplugged, null, null);
         InsertLegacyAlias(f, "audio", AudioA, Unknown.ToUpperInvariant());
@@ -102,7 +102,7 @@ public class TargetIdentityTests
         Assert.True(unknown.IsSuccess);
         Assert.Equal(Unknown, unknown.Data!["device"]!["id"]!.GetValue<string>());
 
-        // An ordinary alias still resolves (case-insensitively), including through the probe of the OS.
+        // An ordinary alias still resolves (case-insensitively).
         f.Store.SetAlias("audio", AudioA, "desk", [AudioA, AudioB]);
         Assert.True((await Call(f, "audio_set_volume", new { level = 40, device = "DESK" })).IsSuccess);
         Assert.Equal(AudioA, f.AudioDevice.SetCalls[^1].Item1);
@@ -113,16 +113,69 @@ public class TargetIdentityTests
         Assert.Equal(["desk"], a["aliases"]!.AsArray().Select(x => x!.GetValue<string>()));
     }
 
-    [Fact]
-    public async Task Audio_lookup_failure_never_falls_back_to_the_alias()
+    /// <summary>
+    /// PR review (S3-001): B has an id in an unknown representation that an older version stored as an alias of A. Whether B
+    /// exists, is unplugged, disappears, or the OS fails, nothing is ever written to A.
+    /// </summary>
+    [Theory]
+    [InlineData("present")]
+    [InlineData("unplugged")]
+    [InlineData("gone")]
+    [InlineData("not-found")]
+    [InlineData("os-error")]
+    public async Task An_unknown_form_id_shadowed_by_a_legacy_alias_never_reaches_the_alias_owner(string state)
     {
+        const string UnknownB = "{stable}.{endpoint-b}";
         await using var f = await ServerFixture.StartAsync();
         f.AudioDevice.Devices[AudioA] = new(AudioA, "Speakers A", AudioDirection.Output, AudioDeviceState.Active, 0.5f, false);
-        f.Store.SetAlias("audio", AudioA, "{desk}", [AudioA]);
-        f.AudioDevice.UnknownIdFailure = new ToolFailureException(ErrorCodes.OsApiError, "synthetic"); // the probe of "{desk}" as an id
+        Assert.Throws<ArgumentException>(() => f.Store.SetAlias("audio", AudioA, UnknownB, [AudioA])); // braces are never an alias
+        InsertLegacyAlias(f, "audio", AudioA, UnknownB);
+        InsertLegacyAlias(f, "audio", AudioA, "{desk}");
+        switch (state)
+        {
+            case "present":
+                f.AudioDevice.Devices[UnknownB] = new(UnknownB, "Speakers B", AudioDirection.Output, AudioDeviceState.Active, 0.5f, false);
+                break;
+            case "unplugged":
+                f.AudioDevice.Devices[UnknownB] = new(UnknownB, "Speakers B", AudioDirection.Output, AudioDeviceState.Unplugged, null, null);
+                break;
+            case "os-error":
+                f.AudioDevice.UnknownIdFailure = new ToolFailureException(ErrorCodes.OsApiError, "synthetic");
+                break;
+            case "gone":
+                f.AudioDevice.Devices[UnknownB] = new(UnknownB, "Speakers B", AudioDirection.Output, AudioDeviceState.Active, 0.5f, false);
+                Assert.True((await Call(f, "audio_get_state", new { device = UnknownB })).IsSuccess);
+                f.AudioDevice.Devices.Remove(UnknownB);
+                break;
+        }
 
-        Assert.Equal(ErrorCodes.OsApiError, (await Call(f, "audio_set_volume", new { level = 10, device = "{desk}" })).Error?.Code);
-        Assert.Equal(0, f.AudioDevice.Writes);
+        foreach (var device in new[] { UnknownB, UnknownB.ToUpperInvariant(), "{desk}" })
+        {
+            var volume = await Call(f, "audio_set_volume", new { level = 10, device });
+            var mute = await Call(f, "audio_set_mute", new { enabled = true, device });
+            if (state == "present" && device != "{desk}")
+            {
+                Assert.True(volume.IsSuccess);
+            }
+            else
+            {
+                Assert.False(volume.IsSuccess);
+                Assert.False(mute.IsSuccess);
+                if (state is "gone" or "not-found" || (device == "{desk}" && state != "os-error"))
+                {
+                    Assert.Equal(ErrorCodes.TargetNotFound, volume.Error?.Code);
+                }
+                else if (state == "os-error")
+                {
+                    Assert.Equal(ErrorCodes.OsApiError, volume.Error?.Code);
+                }
+            }
+        }
+
+        Assert.DoesNotContain(f.AudioDevice.SetCalls, c => c.Item1 == AudioA);
+        Assert.DoesNotContain(f.AudioDevice.MuteCalls, c => c.Item1 == AudioA);
+        Assert.Empty(f.Store.List("audio")); // never offered to clients; kept for repair
+        Assert.Equal(2, f.Store.ListStored("audio").Count);
     }
 
     [Fact]

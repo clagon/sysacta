@@ -687,7 +687,7 @@ public sealed record DeviceItem(string Id, string Name, string Direction, string
             {
                 items[i] = items[i] with
                 {
-                    AliasWarning = $"使用されない別名: {string.Join(", ", unusable)}（デバイスIDと同じ文字列、デバイスIDの形式、または予約語のため、この別名での指定は受け付けません）。別名を選んで変更または削除してください。",
+                    AliasWarning = $"使用されない別名: {string.Join(", ", unusable)}（デバイスIDと同じ文字列、デバイスIDの形式・波かっこを含む文字列、または予約語のため、この別名での指定は受け付けません）。別名を選んで変更または削除してください。",
                 };
             }
         }

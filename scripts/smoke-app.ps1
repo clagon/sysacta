@@ -97,8 +97,16 @@ try {
     $app.Kill(); $app.WaitForExit(10000) | Out-Null
     Wait-Until { (Get-Status) -eq $null } "port released before the ownership check" 15
     $db = Join-Path $data "sysacta.db"
-    python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('insert into audit_events (request_id,timestamp_utc,source,tool_name,result,size_bytes) values (?,?,?,?,?,0)',sys.argv[2:7]); c.commit()" $db smoke-pending 2026-01-01T00:00:00.0000000Z mcp audio_set_volume pending
+    # Seeded with the current time: an old timestamp would be removed by the startup retention purge once it is recovered.
+    $seededAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'")
+    python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('insert into audit_events (request_id,timestamp_utc,source,tool_name,result,size_bytes) values (?,?,?,?,?,0)',sys.argv[2:7]); c.commit()" $db smoke-pending $seededAt mcp audio_set_volume pending
     if ($LASTEXITCODE -ne 0) { throw "Could not seed the pending intent." }
+    # Prints "<result>|<error_code>" of the seeded intent, or "missing"; a failing query exits non-zero.
+    function Get-IntentState {
+        $out = python -c "import sqlite3,sys; r=sqlite3.connect(sys.argv[1]).execute('select result, error_code from audit_events where request_id=?',(sys.argv[2],)).fetchone(); print('missing' if r is None else '%s|%s' % (r[0], r[1] or ''))" $db smoke-pending
+        if ($LASTEXITCODE -ne 0) { throw "Could not read the seeded intent (query failed)." }
+        return "$out".Trim()
+    }
     $lock = [IO.File]::Open((Join-Path $data "sysacta.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     try {
         $blocked = Start-Process -FilePath $Exe -ArgumentList "--minimized" -PassThru
@@ -106,15 +114,15 @@ try {
         if ((Get-Status) -ne $null) { throw "A launch without ownership of the data directory started the server." }
         if ($blocked.HasExited -and $blocked.ExitCode -ne 1) { throw "The refused launch exited with $($blocked.ExitCode)." }
         if (-not $blocked.HasExited) { $blocked.Kill(); $blocked.WaitForExit(10000) | Out-Null }
-        $state = python -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('select result from audit_events where request_id=?',(sys.argv[2],)).fetchone()[0])" $db smoke-pending
-        if ($state -ne "pending") { throw "The refused launch changed the database (pending intent is now '$state')." }
+        $state = Get-IntentState
+        if ($state -ne "pending|") { throw "The refused launch changed the database (pending intent is now '$state')." }
     } finally { $lock.Dispose() }
     Write-Host "A launch without ownership of the data directory refused to start and left the database unchanged."
 
     $app = Start-Process -FilePath $Exe -ArgumentList "--minimized" -PassThru
     Wait-Until { if ($app.HasExited) { throw "Sysacta exited early ($($app.ExitCode))." }; (Get-Status) -eq 401 } "server after the owner released the data directory"
-    $state = python -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('select result from audit_events where request_id=?',(sys.argv[2],)).fetchone()[0])" $db smoke-pending
-    if ($state -ne "unknown") { throw "The next owner did not recover the interrupted intent ('$state')." }
+    $state = Get-IntentState
+    if ($state -ne "unknown|INTERRUPTED") { throw "The next owner did not recover the interrupted intent ('$state')." }
     Write-Host "The next launch took ownership (an empty lock file left behind is no obstacle) and recovered the intent as unknown."
 }
 finally {

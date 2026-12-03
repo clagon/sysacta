@@ -20,12 +20,14 @@ public static partial class DeviceAliasRules
     public static readonly IReadOnlySet<string> Reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "all", "default" };
 
     /// <summary>
-    /// True when <paramref name="value"/> has the form of a device id of any category, in any letter case (S3-001):
-    /// display-/net-/bt- + 32 hex digits, or a Core Audio endpoint id (<c>{0.0.0.00000000}.{GUID}</c>, optionally behind a
-    /// device-path prefix). Such a value is always treated as an id and never resolved as an alias, even when it is not a
-    /// valid id (wrong case, Guid.Empty). This reserves the form only; whether an id exists is decided against the OS.
+    /// True when <paramref name="value"/> is an id candidate of any category, in any letter case (S3-001):
+    /// display-/net-/bt- + 32 hex digits, a Core Audio endpoint id (<c>{0.0.0.00000000}.{GUID}</c>, optionally behind a
+    /// device-path prefix), or any value containing '{' or '}'. Endpoint ids are opaque strings, but every known
+    /// representation contains braces, so braces are reserved for ids altogether and aliases never contain them. Such a
+    /// value is always treated as an id and never resolved as an alias, even when it is not a valid id (wrong case,
+    /// Guid.Empty) or the OS cannot find it. This reserves the form only; whether an id exists is decided against the OS.
     /// </summary>
-    public static bool IsIdForm(string value) => IdForm().IsMatch(value);
+    public static bool IsIdForm(string value) => value.AsSpan().IndexOfAny('{', '}') >= 0 || IdForm().IsMatch(value);
 
     /// <summary>
     /// False for stored aliases that are never used for resolution: reserved words and id-form values. Rows written by an

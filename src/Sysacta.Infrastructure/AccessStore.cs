@@ -286,7 +286,7 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         // id that appears later (S3-001).
         if (DeviceAliasRules.IsIdForm(alias))
         {
-            throw new ArgumentException("デバイスIDの形式の文字列は別名にできません。");
+            throw new ArgumentException("デバイスIDの形式の文字列や、波かっこ（{ }）を含む文字列は別名にできません。");
         }
 
         // Ids already registered count as known even while their device is not connected.

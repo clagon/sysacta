@@ -248,6 +248,9 @@ public class AccessStoreTests
     [InlineData("{0.0.1.00000000}.{0A1B2C3D-0000-4000-8000-0123456789AB}")]
     [InlineData("{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}")]
     [InlineData(@"SWD\MMDEVAPI\{0.0.0.00000000}.{0a1b2c3d-0000-4000-8000-0123456789ab}")]
+    // Braces are reserved for (opaque) audio endpoint ids in every category.
+    [InlineData("{desk}")]
+    [InlineData("desk}")]
     public void Invalid_aliases_are_rejected(string alias)
     {
         using var t = new TempDatabase();
