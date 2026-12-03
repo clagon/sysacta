@@ -233,7 +233,6 @@ public sealed class McpServerHost(ToolExecutor executor, TokenAuthenticator auth
         // Counts belong to this run only (S3-003): a connection that outlives a restart releases them here, never in the
         // next run's limiter.
         var connections = new ConnectionLimiter(options.MaxConnectionsPerAddress, options.LimitLoopbackPeers);
-        LastBuiltConnections = connections;
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
@@ -291,6 +290,7 @@ public sealed class McpServerHost(ToolExecutor executor, TokenAuthenticator auth
 
         var guards = new RequestGuards(options, authenticator, audit, time);
         LastBuiltGuards = guards;
+        LastBuiltConnections = connections;
         var app = builder.Build();
         app.Use(async (context, next) =>
         {

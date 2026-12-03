@@ -307,7 +307,7 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         {
             changed = Execute(c, sql, parameters);
         }
-        catch (SqliteException ex) when (ex.SqliteErrorCode == 19) // SQLITE_CONSTRAINT
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 1555) // SQLITE_CONSTRAINT_PRIMARYKEY on (category, alias) only
         {
             throw new UserFacingException("同じ別名がすでに登録されています。");
         }

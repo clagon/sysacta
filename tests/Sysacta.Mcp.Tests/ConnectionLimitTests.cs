@@ -83,9 +83,10 @@ public class ConnectionLimitTests
     public async Task Concurrent_acquires_never_exceed_the_limit_and_churn_leaves_no_entries()
     {
         var limiter = new ConnectionLimiter(16, limitLoopback: false);
-        using var start = new ManualResetEventSlim();
+        using var start = new Barrier(64);
 
-        var acquired = await Task.WhenAll(Enumerable.Range(0, 64).Select(_ => Task.Run(() => { start.Wait(Ct); return limiter.TryAcquire("same"); }, Ct)).Append(Task.Run(() => { start.Set(); return false; }, Ct)));
+        // Barrier: all 64 contend at once; each worker is its own thread so a small runner cannot starve the barrier.
+        var acquired = await Task.WhenAll(Enumerable.Range(0, 64).Select(_ => Task.Factory.StartNew(() => { start.SignalAndWait(TimeSpan.FromSeconds(30), Ct); return limiter.TryAcquire("same"); }, Ct, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
 
         Assert.Equal(16, acquired.Count(x => x));
         Assert.Equal(16, limiter.OpenFor("same"));
@@ -196,6 +197,23 @@ public class ConnectionLimitTests
     }
 
     [Fact]
+    public async Task On_an_all_interfaces_bind_local_clients_are_not_limited_individually()
+    {
+        // Production policy (no LimitLoopbackPeers) on a non-loopback bind: loopback peers mixed with remote ones.
+        await using var f = await ServerFixture.StartAsync(new ServerEndpointOptions { BindAddress = IPAddress.Any, Port = 0, MaxConnectionsPerAddress = 1, MaxConcurrentConnections = 8 });
+        var limiter = f.Host.LastBuiltConnections!;
+
+        using var held1 = await ConnectFrom(IPAddress.Loopback, f);
+        using var held2 = await ConnectFrom(IPAddress.Loopback, f);
+        await using var c = await f.ClientAsync(f.Issue("audio_get_state").Token);
+
+        Assert.NotEmpty(await c.ListToolsAsync(cancellationToken: Ct));
+        Assert.Equal(0, limiter.TrackedAddresses);
+        // A remote peer on the same bind is limited (key from the socket; the real remote path is 3C: Y2).
+        Assert.Equal("192.0.2.10", limiter.KeyFor(new IPEndPoint(IPAddress.Parse("192.0.2.10"), 1)));
+    }
+
+    [Fact]
     public async Task Incomplete_headers_are_closed_after_the_headers_timeout()
     {
         await using var f = await ServerFixture.StartAsync(new ServerEndpointOptions { Port = 0, RequestHeadersTimeout = TimeSpan.FromSeconds(1), KeepAliveTimeout = TimeSpan.FromMinutes(1), LimitLoopbackPeers = true });
@@ -208,9 +226,10 @@ public class ConnectionLimitTests
     }
 
     [Fact]
-    public async Task A_connection_that_sends_nothing_is_closed()
+    public async Task A_connection_that_sends_nothing_is_closed_after_the_keep_alive_timeout()
     {
-        await using var f = await ServerFixture.StartAsync(new ServerEndpointOptions { Port = 0, RequestHeadersTimeout = TimeSpan.FromSeconds(1), KeepAliveTimeout = TimeSpan.FromSeconds(1), LimitLoopbackPeers = true });
+        // Kestrel starts the headers timer only at the first byte; before that the keep-alive timeout applies.
+        await using var f = await ServerFixture.StartAsync(new ServerEndpointOptions { Port = 0, RequestHeadersTimeout = TimeSpan.FromMinutes(1), KeepAliveTimeout = TimeSpan.FromSeconds(1), LimitLoopbackPeers = true });
 
         using var silent = await ConnectFrom(PeerA, f);
 

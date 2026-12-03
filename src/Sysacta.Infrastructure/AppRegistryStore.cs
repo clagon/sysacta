@@ -144,7 +144,7 @@ public sealed class AppRegistryStore(SysactaDatabase database, AuthorizationGate
         {
             return write();
         }
-        catch (SqliteException ex) when (ex.SqliteErrorCode == 19) // SQLITE_CONSTRAINT
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 2067) // SQLITE_CONSTRAINT_UNIQUE (ux_registered_apps_file) only
         {
             throw new UserFacingException("この実行ファイルは別の登録ですでに使われています。");
         }

@@ -56,11 +56,14 @@ public sealed record ServerEndpointOptions
     /// </summary>
     public int MaxConnectionsPerAddress { get; init; } = 16;
 
-    /// <summary>Time to receive a request's headers before Kestrel closes the connection (Kestrel default: 30 s).</summary>
+    /// <summary>
+    /// Time to receive a request's headers, counted from its first byte, before Kestrel closes the connection (Kestrel
+    /// default: 30 s). A new connection that sends nothing is bounded by <see cref="KeepAliveTimeout"/> instead.
+    /// </summary>
     public TimeSpan RequestHeadersTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Idle time between requests on a kept-alive connection before Kestrel closes it (Kestrel default: 130 s). Not a
+    /// Idle time before the first request and between requests before Kestrel closes the connection (Kestrel default: 130 s). Not a
     /// limit on a running request or its streamed response.
     /// </summary>
     public TimeSpan KeepAliveTimeout { get; init; } = TimeSpan.FromSeconds(30);
