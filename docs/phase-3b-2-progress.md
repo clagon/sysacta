@@ -6,7 +6,7 @@
 |---|---|
 | 基点(最新 main) | `eb9d2e2caae88a3e15572bc363856072821993ab`(#29 Phase 3B-1 と #30 3B-2 定義のマージ後) |
 | ブランチ | `phase-3b-2` |
-| 実装 SHA | `cb69aea`(初版)、`35acd26`(進捗記録)、`09de166`(独立レビュー対応)、`b4a2f1b`(再レビューの記録)、PR レビュー対応は下記 |
+| 実装 SHA | `cb69aea`(初版)、`35acd26`(進捗記録)、`09de166`(独立レビュー対応)、`b4a2f1b`(再レビューの記録)、`09983b8`(PR レビュー対応。最終コード) |
 | PR | [clagon/sysacta#31](https://github.com/clagon/sysacta/pull/31)(自動マージなし) |
 
 ## 対応表
@@ -93,7 +93,7 @@
 | Linux/WSL | `dotnet test Sysacta.sln -c Release` | Core 1102、Mcp 181、Infrastructure 96 成功(レビュー対応後。Mcp は 2 回連続)。Windows.Tests は 62 件スキップ(Windows 専用)、App.Tests は WPF のため対象外 |
 | Linux/WSL | `ConnectionLimitTests` を 3 回連続実行(初版) | 3 回とも 22 件成功 |
 | Windows CI (`b4a2f1b`) | [run 47142710997](https://github.com/clagon/sysacta/actions/runs/47142710997)(job 144382274554): build / test / app smoke | build 警告・エラー 0。App 78、Core 1102、Infrastructure 96、Mcp 181、Windows 127 成功(計 1584、失敗 0)。スキップ 11 件はすべて Windows.Tests の実機テスト(実デバイスの音声・メディアセッション・DDC/CI ディスプレイが必要で、CI ランナーにはない)。app smoke 成功 |
-| Windows CI(PR レビュー対応後) | 最終 SHA の結果を下に追記 | — |
+| Windows CI (`09983b8`、PR レビュー対応後の最終コード) | [run 47146371111](https://github.com/clagon/sysacta/actions/runs/47146371111)(job 144395375984): build / test / app smoke | build 警告・エラー 0。App 78、Core 1102、Infrastructure 96、Mcp 181、Windows 127 成功(計 1584、失敗 0)。スキップ 11 件は上と同じ実機テスト。app smoke 成功。この後のコミットは本書の CI 記録のみ |
 
 全体の並列実行で 1 回、既存の `AuditCapacityTests.Concurrent_writes_maintenance_queries_and_exports_stay_consistent_and_bounded` が失敗し、単独では成功、再実行の全体でも成功した。phase-2b-progress.md に記録済みの負荷による既存の不安定さで、今回の変更とは関係しない(3B の範囲外として未修正。引き続き記録する)。
 
