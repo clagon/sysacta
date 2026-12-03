@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sysacta.Core;
 using Sysacta.Core.Tools.Apps;
 using Sysacta.Infrastructure;
 using Sysacta.Windows.Apps;
@@ -174,12 +175,12 @@ public sealed partial class AppsViewModel(SysactaRuntime runtime) : PageViewMode
         var args = AppDraft.ParseArguments(draft.Arguments);
         if (AppRules.ValidateFixedArgs(args) is { } argsError)
         {
-            throw new ArgumentException(argsError);
+            throw new UserFacingException(argsError);
         }
 
         if (draft.ReapproveId is null && AppRules.ValidateDisplayName(draft.Name.Trim()) is { } nameError)
         {
-            throw new ArgumentException(nameError);
+            throw new UserFacingException(nameError);
         }
 
         if (draft.ReapproveId is { } reapproveId && !await ConfirmAsync("再承認しますか?",
@@ -195,7 +196,7 @@ public sealed partial class AppsViewModel(SysactaRuntime runtime) : PageViewMode
         });
         if (!check.IsUsable)
         {
-            throw new ArgumentException(RefusalText(check.Refusal));
+            throw new UserFacingException(RefusalText(check.Refusal));
         }
 
         if (draft.ReapproveId is { } id)

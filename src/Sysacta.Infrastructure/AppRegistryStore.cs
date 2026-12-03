@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Sysacta.Core;
 using Sysacta.Core.Security;
 using Sysacta.Core.Tools.Apps;
 using static Sysacta.Infrastructure.SysactaDatabase;
@@ -54,7 +55,7 @@ public sealed class AppRegistryStore(SysactaDatabase database, AuthorizationGate
         using var tx = c.BeginTransaction();
         if (Convert.ToInt64(ScalarTx(c, tx, "SELECT COUNT(*) FROM registered_apps")) >= AppRules.MaxApps)
         {
-            throw new InvalidOperationException($"登録できるアプリは {AppRules.MaxApps} 件までです。");
+            throw new UserFacingException($"登録できるアプリは {AppRules.MaxApps} 件までです。");
         }
 
         WriteUnique(() => ExecuteTx(c, tx,
@@ -78,7 +79,7 @@ public sealed class AppRegistryStore(SysactaDatabase database, AuthorizationGate
         if (Execute(c, $"UPDATE registered_apps SET allowed = $a, generation = $n WHERE id = $id AND generation = $g AND kind = '{Kind}'",
             ("$a", allowed ? 1 : 0), ("$n", next), ("$id", appId), ("$g", generation)) == 0)
         {
-            throw new InvalidOperationException("登録が変更されたか削除されました。再読み込みしてください。");
+            throw new UserFacingException("登録が変更されたか削除されました。再読み込みしてください。");
         }
 
         return next;
@@ -92,10 +93,10 @@ public sealed class AppRegistryStore(SysactaDatabase database, AuthorizationGate
     public void Reapprove(string appId, long generation, string canonicalPath, IReadOnlyList<string> fixedArgs, ExecutableIdentity identity)
     {
         var stored = ListAll().FirstOrDefault(a => a.Id == appId)?.App
-            ?? throw new InvalidOperationException("登録が見つからないか、旧形式のため再承認できません。削除して登録し直してください。");
+            ?? throw new UserFacingException("登録が見つからないか、旧形式のため再承認できません。削除して登録し直してください。");
         if (!string.Equals(stored.Path, canonicalPath, StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("登録時と異なる場所の実行ファイルは再承認できません。別のアプリとして登録してください。");
+            throw new UserFacingException("登録時と異なる場所の実行ファイルは再承認できません。別のアプリとして登録してください。");
         }
 
         Validate(canonicalPath, stored.DisplayName, fixedArgs, identity);
@@ -107,7 +108,7 @@ public sealed class AppRegistryStore(SysactaDatabase database, AuthorizationGate
             ("$h", identity.Sha256), ("$id", appId), ("$g", generation)));
         if (changed == 0)
         {
-            throw new InvalidOperationException("登録が変更されたか削除されました。再読み込みしてください。");
+            throw new UserFacingException("登録が変更されたか削除されました。再読み込みしてください。");
         }
     }
 
@@ -123,17 +124,17 @@ public sealed class AppRegistryStore(SysactaDatabase database, AuthorizationGate
     {
         if (AppRules.ValidateDisplayName(displayName) is { } nameError)
         {
-            throw new ArgumentException(nameError);
+            throw new UserFacingException(nameError);
         }
 
         if (AppRules.ValidateFixedArgs(fixedArgs) is { } argsError)
         {
-            throw new ArgumentException(argsError);
+            throw new UserFacingException(argsError);
         }
 
         if (ExecutablePolicy.CheckPath(path) != ExecutableRefusal.None || !identity.IsWellFormed())
         {
-            throw new ArgumentException("この実行ファイルは登録できません。");
+            throw new UserFacingException("この実行ファイルは登録できません。");
         }
     }
 
@@ -145,7 +146,7 @@ public sealed class AppRegistryStore(SysactaDatabase database, AuthorizationGate
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19) // SQLITE_CONSTRAINT
         {
-            throw new ArgumentException("この実行ファイルは別の登録ですでに使われています。");
+            throw new UserFacingException("この実行ファイルは別の登録ですでに使われています。");
         }
     }
 

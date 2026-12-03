@@ -1,3 +1,4 @@
+using Sysacta.Core;
 using Sysacta.Core.Security;
 using Sysacta.Core.Tools.Apps;
 
@@ -35,8 +36,8 @@ public class AppRegistryStoreTests
         Assert.Equal(("legacy", false, null), (row.Id, row.Allowed, row.App));
         Assert.Empty(store.ListAllowed());
         Assert.False(store.IsCurrent("legacy", 0));
-        Assert.Throws<InvalidOperationException>(() => store.SetAllowed("legacy", 0, true));
-        Assert.Throws<InvalidOperationException>(() => store.Reapprove("legacy", 0, Path1, [], Id(1)));
+        Assert.Throws<UserFacingException>(() => store.SetAllowed("legacy", 0, true));
+        Assert.Throws<UserFacingException>(() => store.Reapprove("legacy", 0, Path1, [], Id(1)));
         store.Delete("legacy");
         Assert.Empty(store.ListAll());
     }
@@ -68,7 +69,7 @@ public class AppRegistryStoreTests
         Assert.Equal(2, store.SetAllowed(id, 2, true));
         Assert.False(store.IsCurrent(id, 1));
         Assert.True(store.IsCurrent(id, 2));
-        Assert.Throws<InvalidOperationException>(() => store.SetAllowed(id, 1, true));
+        Assert.Throws<UserFacingException>(() => store.SetAllowed(id, 1, true));
     }
 
     [Fact]
@@ -78,10 +79,10 @@ public class AppRegistryStoreTests
         using var _t = t;
         var first = store.Register(Path1, "One", [], Id(1));
         // Same volume + file id under another path (hard link, other spelling) or the same path.
-        Assert.Throws<ArgumentException>(() => store.Register(Path2, "Two", [], Id(1) with { Sha256 = new string('f', 64) }));
-        Assert.Throws<ArgumentException>(() => store.Register(Path1, "One again", ["x"], Id(1)));
+        Assert.Throws<UserFacingException>(() => store.Register(Path2, "Two", [], Id(1) with { Sha256 = new string('f', 64) }));
+        Assert.Throws<UserFacingException>(() => store.Register(Path1, "One again", ["x"], Id(1)));
         var second = store.Register(Path2, "Two", [], Id(2));
-        Assert.Throws<ArgumentException>(() => store.Reapprove(second, 1, Path2, [], Id(1)));
+        Assert.Throws<UserFacingException>(() => store.Reapprove(second, 1, Path2, [], Id(1)));
         Assert.NotEqual(first, second);
     }
 
@@ -100,8 +101,8 @@ public class AppRegistryStoreTests
         Assert.False(store.IsCurrent(id, 1));
         Assert.False(store.IsCurrent(id, 2));
         // Stale console state (old generation) cannot allow or re-approve.
-        Assert.Throws<InvalidOperationException>(() => store.SetAllowed(id, 1, true));
-        Assert.Throws<InvalidOperationException>(() => store.Reapprove(id, 1, Path1, [], Id(4)));
+        Assert.Throws<UserFacingException>(() => store.SetAllowed(id, 1, true));
+        Assert.Throws<UserFacingException>(() => store.Reapprove(id, 1, Path1, [], Id(4)));
         store.SetAllowed(id, 2, true);
         Assert.True(store.IsCurrent(id, 2));
     }
@@ -112,7 +113,7 @@ public class AppRegistryStoreTests
         var (t, store, _) = Create();
         using var _t = t;
         var id = store.Register(Path1, "One", [], Id(1));
-        Assert.Throws<ArgumentException>(() => store.Reapprove(id, 1, Path2, [], Id(2)));
+        Assert.Throws<UserFacingException>(() => store.Reapprove(id, 1, Path2, [], Id(2)));
     }
 
     [Theory]
@@ -125,7 +126,7 @@ public class AppRegistryStoreTests
     {
         var (t, store, _) = Create();
         using var _t = t;
-        Assert.Throws<ArgumentException>(() => store.Register(path, name, [], Id(1)));
+        Assert.Throws<UserFacingException>(() => store.Register(path, name, [], Id(1)));
         Assert.Empty(store.ListAll());
     }
 
@@ -134,10 +135,10 @@ public class AppRegistryStoreTests
     {
         var (t, store, _) = Create();
         using var _t = t;
-        Assert.Throws<ArgumentException>(() => store.Register(Path1, "One", ["a\nb"], Id(1)));
-        Assert.Throws<ArgumentException>(() => store.Register(Path1, "One", Enumerable.Repeat("a", 17).ToArray(), Id(1)));
-        Assert.Throws<ArgumentException>(() => store.Register(Path1, "One", [], Id(1) with { Sha256 = "" }));
-        Assert.Throws<ArgumentException>(() => store.Register(Path1, "One", [], Id(1) with { FileId = "xyz" }));
+        Assert.Throws<UserFacingException>(() => store.Register(Path1, "One", ["a\nb"], Id(1)));
+        Assert.Throws<UserFacingException>(() => store.Register(Path1, "One", Enumerable.Repeat("a", 17).ToArray(), Id(1)));
+        Assert.Throws<UserFacingException>(() => store.Register(Path1, "One", [], Id(1) with { Sha256 = "" }));
+        Assert.Throws<UserFacingException>(() => store.Register(Path1, "One", [], Id(1) with { FileId = "xyz" }));
         Assert.Empty(store.ListAll());
     }
 
@@ -210,6 +211,6 @@ public class AppRegistryStoreTests
             store.Register($@"C:\Apps\a{i}\a{i}.exe", $"A{i}", [], Id(i));
         }
 
-        Assert.Throws<InvalidOperationException>(() => store.Register(Path1, "One", [], Id(9999)));
+        Assert.Throws<UserFacingException>(() => store.Register(Path1, "One", [], Id(9999)));
     }
 }

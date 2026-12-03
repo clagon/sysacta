@@ -40,6 +40,9 @@ public sealed class McpServerHost(ToolExecutor executor, TokenAuthenticator auth
 
     /// <summary>For tests: the request guards (and their budgets) of the most recently built host.</summary>
     internal RequestGuards? LastBuiltGuards { get; private set; }
+
+    /// <summary>For tests: the per-address connection limiter of the most recently built host.</summary>
+    internal ConnectionLimiter? LastBuiltConnections { get; private set; }
     private int _activeRequests;
 
     public event EventHandler? StateChanged;
@@ -141,14 +144,20 @@ public sealed class McpServerHost(ToolExecutor executor, TokenAuthenticator auth
         }
 
         SetState(ServerState.Starting, null);
-        var (app, guards) = Build(options);
+        WebApplication? app = null;
+        RequestGuards guards;
         try
         {
+            (app, guards) = Build(options);
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            await app.DisposeAsync().ConfigureAwait(false);
+            if (app is not null)
+            {
+                await app.DisposeAsync().ConfigureAwait(false);
+            }
+
             SetState(ServerState.Faulted, ex is IOException
                 ? $"Could not listen on {options.BindAddress}:{options.Port}. The port may be in use or the address is not available."
                 : "The server failed to start.");
@@ -215,12 +224,26 @@ public sealed class McpServerHost(ToolExecutor executor, TokenAuthenticator auth
         // listeners, rewrite the client address or change error handling behind the console's back.
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders();
+        if (options.MaxConnectionsPerAddress < 1 || options.MaxConnectionsPerAddress > options.MaxConcurrentConnections
+            || options.RequestHeadersTimeout <= TimeSpan.Zero || options.KeepAliveTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Invalid connection limits.");
+        }
+
+        // Counts belong to this run only (S3-003): a connection that outlives a restart releases them here, never in the
+        // next run's limiter.
+        var connections = new ConnectionLimiter(options.MaxConnectionsPerAddress, options.LimitLoopbackPeers);
+        LastBuiltConnections = connections;
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
             kestrel.Limits.MaxRequestBodySize = options.MaxRequestBodyBytes;
             kestrel.Limits.MaxConcurrentConnections = options.MaxConcurrentConnections;
-            kestrel.Listen(options.BindAddress, options.Port);
+            kestrel.Limits.RequestHeadersTimeout = options.RequestHeadersTimeout;
+            kestrel.Limits.KeepAliveTimeout = options.KeepAliveTimeout;
+            // Connection middleware runs per accepted TCP connection before any HTTP is parsed; Kestrel wraps it in the
+            // MaxConcurrentConnections check (KestrelServerImpl.OnBind: Build → EnforceConnectionLimit).
+            kestrel.Listen(options.BindAddress, options.Port, listen => listen.Use(next => connection => connections.OnConnectionAsync(connection, next)));
         });
 
         builder.Services

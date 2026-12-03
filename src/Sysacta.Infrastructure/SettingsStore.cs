@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
+using Sysacta.Core;
 using static Sysacta.Infrastructure.SysactaDatabase;
 
 namespace Sysacta.Infrastructure;
@@ -133,7 +134,7 @@ public sealed class SettingsStore(SysactaDatabase database, TimeProvider time)
     {
         if (settings.Validate() is { } error)
         {
-            throw new ArgumentException(error, nameof(settings));
+            throw new UserFacingException(error);
         }
 
         var values = new Dictionary<string, string>

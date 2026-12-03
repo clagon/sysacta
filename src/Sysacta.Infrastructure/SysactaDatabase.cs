@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using Sysacta.Core;
 
 namespace Sysacta.Infrastructure;
 
@@ -173,8 +174,8 @@ public sealed class SysactaDatabase
         var current = Convert.ToInt32(Scalar(connection, "PRAGMA user_version;"), CultureInfo.InvariantCulture);
         if (current > migrations.Count)
         {
-            throw new InvalidOperationException(
-                $"The database schema (v{current}) is newer than this version of Sysacta supports (v{migrations.Count}). Use a newer version.");
+            throw new UserFacingException(
+                $"データベースの形式（v{current}）は、この版の Sysacta が対応する形式（v{migrations.Count}）より新しいため開けません。新しい版の Sysacta を使ってください。");
         }
 
         if (current == migrations.Count)
