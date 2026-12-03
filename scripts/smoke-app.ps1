@@ -98,7 +98,7 @@ try {
     Wait-Until { (Get-Status) -eq $null } "port released before the ownership check" 15
     $db = Join-Path $data "sysacta.db"
     # Seeded with the current time: an old timestamp would be removed by the startup retention purge once it is recovered.
-    $seededAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'")
+    $seededAt = (Get-Date).ToUniversalTime().ToString("o", [Globalization.CultureInfo]::InvariantCulture) # same shape as the app's ToDb
     python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('insert into audit_events (request_id,timestamp_utc,source,tool_name,result,size_bytes) values (?,?,?,?,?,0)',sys.argv[2:7]); c.commit()" $db smoke-pending $seededAt mcp audio_set_volume pending
     if ($LASTEXITCODE -ne 0) { throw "Could not seed the pending intent." }
     # Prints "<result>|<error_code>" of the seeded intent, or "missing"; a failing query exits non-zero.

@@ -131,7 +131,13 @@ S3-008 / S3-002 / S3-013 / S3-005 / S3-009 は概ね適切との評価。指摘 
 | R1 | 中 | 予約形式外で `{` を含む入力を OS に照会し、`TARGET_NOT_FOUND` のとき別名へフォールバックしていた。未知形式の B の ID が A の旧別名と同じとき、B が消えると A に書き込める | 波かっこを含む値を全カテゴリで ID 候補として予約し、ID 候補は照会のみ(フォールバックなし)。別名は波かっこを含められない。旧行は解決・一覧から除外し警告・修復。波かっこのない通常の別名は従来どおり。波かっこのない未知の ID 形式は未解決として記録(上の残存リスク) | `TargetIdentityTests.An_unknown_form_id_shadowed_by_a_legacy_alias_never_reaches_the_alias_owner`(B が存在/未接続/消失/未知/OS エラーのすべてで A への書き込み 0。旧実装で 5 件とも失敗することを確認)、`A_plain_audio_alias_is_not_sent_to_the_os_as_an_id`、`Invalid_aliases_are_rejected` に `{desk}` / `desk}` |
 | R2 | 低 | smoke の pending の固定日時(2026-01-01)が保持期間 30 日を超えており、回復後に起動時の保持期間による削除で消えた(読み戻しで行がない) | 現在の UTC 時刻で登録。照会は `$LASTEXITCODE` を確認し、行がないときは `missing` を返して SQL/プロセスの失敗と状態の不一致を区別。拒否後は `pending|`(error_code なし)、次の起動後は `unknown|INTERRUPTED` を要求。製品の保持期間・回復・削除の仕様は変更なし | Windows CI の app smoke |
 
-独立再レビュー(前回と同じ独立エージェント)の結果は下に追記する。
+独立再レビュー(前回と同じ独立エージェント、`41c17b9`・`4bd46cc` が対象): 重大・高・中の指摘はなし。レビュー担当も Release build(警告 0)と Core 1102 / Infrastructure 96 / Mcp 158 の成功を再確認(pwsh・Windows CI・App.Tests は実行していない)。全カテゴリで波かっこ入力が ID 照合のみになり別名へ進まないこと、`aliases.Resolve` / `List` の全呼び出し元で ID 候補が別機器に解決される経路がないこと、ロック・監査・OS 操作が OS の返す canonical ID を使うこと、smoke スクリプトの引用符・`$LASTEXITCODE`・期待値、`41c17b9` の L1/L2/I1 の修正を確認。
+
+| ID | 重要度 | 指摘 | 対応 |
+|---|---|---|---|
+| RR-L1 | 低 | smoke の日時の書式が実行環境のカルチャに依存する(`:` が時刻区切り文字として置換され得る) | 修正: `ToString("o", InvariantCulture)` |
+| RR-I1 | 情報 | 波かっこのない未知の ID の遮蔽は残存リスクとして正しく記録されている | 記録済み |
+| RR-I2 | 情報 | 波かっこを含む既存の別名が使えなくなる互換性の変化を利用者向けに明示すべき | README に追記 |
 
 ## 残存リスク・未確認
 
