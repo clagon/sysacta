@@ -99,7 +99,7 @@ public sealed partial class ClientsViewModel(SysactaRuntime runtime) : PageViewM
             }
             else
             {
-                item = new PermissionItem(this, value.Id, tool.Name, tool.Descriptor.Title, enabled[tool.Name], grants.Contains(tool.Name));
+                item = new PermissionItem(this, value.Id, tool.Name, tool.Descriptor.Title, enabled[tool.Name], grants.Contains(tool.Name), tool.Descriptor.Offered);
                 _permissionItems[(value.Id, tool.Name)] = item;
             }
 
@@ -245,14 +245,17 @@ public sealed record ClientItem(ClientRecord Record)
 public sealed partial class PermissionItem : ObservableObject
 {
     private const string DisabledNote = "サーバー全体で無効のため、許可しても利用できません";
+    private const string NotOfferedNote = "この版では提供していないため、許可できません";
     private readonly LatestValueSaver<bool> _saver;
+    private readonly bool _offered;
     private bool _applyingStoredValue;
 
-    public PermissionItem(ClientsViewModel owner, string clientId, string toolName, string title, bool globallyEnabled, bool allowed)
+    public PermissionItem(ClientsViewModel owner, string clientId, string toolName, string title, bool globallyEnabled, bool allowed, bool offered = true)
     {
         ToolName = toolName;
         Title = title;
-        _note = globallyEnabled ? "" : DisabledNote;
+        _offered = offered;
+        _note = NoteFor(globallyEnabled);
         _isAllowed = allowed;
         _saver = new LatestValueSaver<bool>(() => IsAllowed, v => owner.SetGrantAsync(clientId, toolName, v), () => owner.LoadPermissionsAsync(owner.Selected));
     }
@@ -264,12 +267,18 @@ public sealed partial class PermissionItem : ObservableObject
     private string _note;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanChange))]
     private bool _isAllowed;
+
+    /// <summary>A tool this version does not offer can only lose a grant, never get one (S3-002; the store refuses it too).</summary>
+    public bool CanChange => _offered || IsAllowed;
+
+    private string NoteFor(bool globallyEnabled) => !_offered ? NotOfferedNote : globallyEnabled ? "" : DisabledNote;
 
     /// <summary>Shows the stored grant without saving it again; ignored while this switch's own save is running.</summary>
     internal void ApplyStoredValue(bool allowed, bool globallyEnabled)
     {
-        Note = globallyEnabled ? "" : DisabledNote;
+        Note = NoteFor(globallyEnabled);
         if (_saver.IsSaving)
         {
             return;
@@ -282,6 +291,15 @@ public sealed partial class PermissionItem : ObservableObject
 
     partial void OnIsAllowedChanged(bool value)
     {
+        if (value && !_offered && !_applyingStoredValue)
+        {
+            // Re-checked here as well as in the store: the switch never saves a grant of a tool that is not offered.
+            _applyingStoredValue = true;
+            IsAllowed = false;
+            _applyingStoredValue = false;
+            return;
+        }
+
         if (!_applyingStoredValue)
         {
             _ = _saver.ChangedAsync();

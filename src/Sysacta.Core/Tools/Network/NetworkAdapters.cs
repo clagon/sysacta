@@ -162,7 +162,8 @@ public static partial class NetworkAdapters
             throw new ToolFailureException(ErrorCodes.InvalidArgument, "Reserved names such as 'all' and 'default' are not accepted; specify one adapter id or alias.");
         }
 
-        if (aliases.Resolve(ToolCategories.Network, adapter) is { } aliased)
+        // An id-form value (any case) is always an id, so an alias can never shadow an adapter id (S3-001).
+        if (!DeviceAliasRules.IsIdForm(adapter) && aliases.Resolve(ToolCategories.Network, adapter) is { } aliased)
         {
             return ParseId(aliased) is null
                 ? throw new ToolFailureException(ErrorCodes.TargetNotFound, "The alias does not refer to a valid network adapter id.")

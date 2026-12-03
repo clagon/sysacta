@@ -36,8 +36,7 @@ public static class AudioTarget
             throw new ToolFailureException(ErrorCodes.InvalidArgument, "Reserved device names such as 'all' or 'default' are not supported; omit 'device' to use the default device.");
         }
 
-        var id = aliases.Resolve(ToolCategories.Audio, device) ?? device;
-        var state = endpoints.GetEndpoint(id);
+        var state = Lookup(endpoints, aliases, device);
         if (state.Direction != direction)
         {
             throw new ToolFailureException(ErrorCodes.TargetNotFound, $"The specified device is not an {Name(direction)} device.");
@@ -45,6 +44,22 @@ public static class AudioTarget
 
         return state;
     }
+
+    /// <summary>
+    /// An explicit id always wins over an alias (S3-001). An id candidate (id form or any value with braces, which every known
+    /// endpoint id representation has) is only ever looked up as an id: if the OS does not find it, or fails, the call fails
+    /// and never falls back to an alias or the default. Anything else is looked up as an alias first; plain aliases ("desk")
+    /// are never sent to the OS as ids, so they keep working whatever Windows returns for a non-id string.
+    /// </summary>
+    /// <remarks>
+    /// Endpoint ids are opaque (Microsoft Learn: Endpoint ID Strings). An id without braces, if Windows ever produced one,
+    /// could be shadowed by an equal alias; registration rejects every id the OS lists (all states), so this needs a device
+    /// never seen when the alias was registered. Not observed; recorded as a residual risk (docs/phase-3b-1-progress.md).
+    /// </remarks>
+    private static AudioEndpointState Lookup(IAudioEndpoints endpoints, IDeviceAliases aliases, string device) =>
+        !DeviceAliasRules.IsIdForm(device) && aliases.Resolve(ToolCategories.Audio, device) is { } aliased
+            ? endpoints.GetEndpoint(aliased)
+            : endpoints.GetEndpoint(device);
 
     /// <summary>
     /// Re-verifies under the resource lock that a default-targeted call still targets the current multimedia default.

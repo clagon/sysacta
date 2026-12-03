@@ -39,6 +39,11 @@ public enum DefaultPolicy
 /// refused while it runs or is held. Never derived from client input. Such a tool may return <c>status: error</c> after its
 /// start point only when the OS definitely did not execute the request (the gate is then released).
 /// </param>
+/// <param name="Offered">
+/// False for a tool this version does not offer at all (a fixed fact of the build, never a setting or a capability
+/// probe): it is unavailable, and the console can neither enable nor grant it (S3-002). A version that starts offering
+/// it must reset its stored enabled flag and grants by a migration, like a new tool.
+/// </param>
 /// <param name="ReleasesPowerGate">
 /// Only for the local-only release of a held power transition: the one state-changing call that is admitted while the
 /// gate is held. It still has locks, a pending audit record and a start point. The registry requires LocalOnly.
@@ -54,7 +59,8 @@ public sealed record ToolDescriptor(
     TimeSpan? Timeout = null,
     bool LocalOnly = false,
     PowerTransition? Transition = null,
-    bool ReleasesPowerGate = false)
+    bool ReleasesPowerGate = false,
+    bool Offered = true)
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 

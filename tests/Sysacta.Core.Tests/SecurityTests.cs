@@ -154,6 +154,18 @@ public class AccessPolicyTests
         Assert.Equal([_tool.Name], PermissionPresets.InitialGrants(PermissionPreset.AllEnabled, tools, n => n == _tool.Name));
     }
 
+    [Fact]
+    public void Presets_never_include_tools_this_version_does_not_offer_even_if_stored_as_enabled()
+    {
+        // S3-002: the production change tools that are not offered, with an enabled flag left by an older version.
+        SysactaTool[] tools = [_tool, Sysacta.Core.Tools.Bluetooth.BluetoothChangeTool.Connect(null!), Sysacta.Core.Tools.Bluetooth.BluetoothChangeTool.Disconnect(null!),
+            new Sysacta.Core.Tools.Network.NetworkSetAdapterEnabledTool(null!, null!, null!)];
+        Assert.All(tools.Skip(1), t => Assert.False(t.Descriptor.Offered));
+
+        Assert.Equal([_tool.Name], PermissionPresets.InitialGrants(PermissionPreset.AllEnabled, tools, _ => true));
+        Assert.Equal([_tool.Name], PermissionPresets.InitialGrants(PermissionPreset.ReadOnly, tools, _ => true));
+    }
+
     private sealed class UnavailableTool : SysactaTool<EchoArgs, EchoData>
     {
         public override ToolDescriptor Descriptor { get; } = new("display_get_thing", ToolCategories.Display, "x", "x", DefaultPolicy.On, true, []);

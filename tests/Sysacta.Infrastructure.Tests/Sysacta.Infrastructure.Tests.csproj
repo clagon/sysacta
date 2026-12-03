@@ -6,6 +6,12 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Sysacta.Infrastructure\Sysacta.Infrastructure.csproj" />
+    <!-- Built only to be launched by the ownership tests (a separate process); not referenced as an assembly. -->
+    <ProjectReference Include="..\DataLockHolder\DataLockHolder.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>DataLockHolderDirectory</_Parameter1>
+      <_Parameter2>$(MSBuildThisFileDirectory)..\DataLockHolder\bin\$(Configuration)\net10.0\</_Parameter2>
+    </AssemblyAttribute>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" />

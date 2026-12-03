@@ -30,8 +30,12 @@ public class NetworkSetServerTests
     {
         await using var f = await ServerFixture.StartAsync(includeNetwork: true, networkChangeOffered: false);
         f.Network.IsElevated = elevated;
-        await Task.Run(() => f.Store.SetToolEnabled(Set, true), Ct);
-        await using (var client = await f.ClientAsync(f.Issue([.. Reads, Set]).Token))
+        // The store refuses both (S3-002); a value left by an older version is planted directly.
+        Assert.Throws<InvalidOperationException>(() => f.Store.SetToolEnabled(Set, true));
+        Assert.Throws<InvalidOperationException>(() => f.Issue([.. Reads, Set]));
+        var issued = f.Issue(Reads);
+        f.PlantStoredPermission(Set, issued);
+        await using (var client = await f.ClientAsync(issued.Token))
         {
             Assert.DoesNotContain(await client.ListToolsAsync(cancellationToken: Ct), t => t.Name == Set);
             Assert.Equal(ErrorCodes.NotSupported, Code(await client.CallToolAsync(Set, Args(Spare, false), cancellationToken: Ct)));

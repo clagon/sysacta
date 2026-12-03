@@ -91,6 +91,39 @@ try {
     Write-Host "Restart with a saved Dark theme completes startup (server running)."
     if ((Get-FileHash $shortcut).Hash -ne $placeholder) { throw "The app overwrote a Start menu file it does not own." }
     Write-Host "A foreign notification shortcut was left unchanged."
+
+    # S3-008: a launch that cannot own the data directory (held here by this script, as an instance in another session
+    # or with another privilege level holds it) must refuse before opening the database: a pending intent stays pending.
+    $app.Kill(); $app.WaitForExit(10000) | Out-Null
+    Wait-Until { (Get-Status) -eq $null } "port released before the ownership check" 15
+    $db = Join-Path $data "sysacta.db"
+    # Seeded with the current time: an old timestamp would be removed by the startup retention purge once it is recovered.
+    $seededAt = (Get-Date).ToUniversalTime().ToString("o", [Globalization.CultureInfo]::InvariantCulture) # same shape as the app's ToDb
+    python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('insert into audit_events (request_id,timestamp_utc,source,tool_name,result,size_bytes) values (?,?,?,?,?,0)',sys.argv[2:7]); c.commit()" $db smoke-pending $seededAt mcp audio_set_volume pending
+    if ($LASTEXITCODE -ne 0) { throw "Could not seed the pending intent." }
+    # Prints "<result>|<error_code>" of the seeded intent, or "missing"; a failing query exits non-zero.
+    function Get-IntentState {
+        $out = python -c "import sqlite3,sys; r=sqlite3.connect(sys.argv[1]).execute('select result, error_code from audit_events where request_id=?',(sys.argv[2],)).fetchone(); print('missing' if r is None else '%s|%s' % (r[0], r[1] or ''))" $db smoke-pending
+        if ($LASTEXITCODE -ne 0) { throw "Could not read the seeded intent (query failed)." }
+        return "$out".Trim()
+    }
+    $lock = [IO.File]::Open((Join-Path $data "sysacta.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $blocked = Start-Process -FilePath $Exe -ArgumentList "--minimized" -PassThru
+        Start-Sleep -Seconds 8 # it shows a fixed message box and waits; it must never reach the server or the database
+        if ((Get-Status) -ne $null) { throw "A launch without ownership of the data directory started the server." }
+        if ($blocked.HasExited -and $blocked.ExitCode -ne 1) { throw "The refused launch exited with $($blocked.ExitCode)." }
+        if (-not $blocked.HasExited) { $blocked.Kill(); $blocked.WaitForExit(10000) | Out-Null }
+        $state = Get-IntentState
+        if ($state -ne "pending|") { throw "The refused launch changed the database (pending intent is now '$state')." }
+    } finally { $lock.Dispose() }
+    Write-Host "A launch without ownership of the data directory refused to start and left the database unchanged."
+
+    $app = Start-Process -FilePath $Exe -ArgumentList "--minimized" -PassThru
+    Wait-Until { if ($app.HasExited) { throw "Sysacta exited early ($($app.ExitCode))." }; (Get-Status) -eq 401 } "server after the owner released the data directory"
+    $state = Get-IntentState
+    if ($state -ne "unknown|INTERRUPTED") { throw "The next owner did not recover the interrupted intent ('$state')." }
+    Write-Host "The next launch took ownership (an empty lock file left behind is no obstacle) and recovered the intent as unknown."
 }
 finally {
     if (-not $app.HasExited) { $app.Kill(); $app.WaitForExit(10000) | Out-Null }

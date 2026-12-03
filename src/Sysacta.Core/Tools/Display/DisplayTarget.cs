@@ -24,7 +24,8 @@ public static class DisplayTarget
             throw new ToolFailureException(ErrorCodes.InvalidArgument, "This reserved device name is not supported by this tool; omit 'device' to use the primary display.");
         }
 
-        var aliased = aliases.Resolve(ToolCategories.Display, device);
+        // An id-form value is always an id and never an alias, so an alias cannot shadow a display that appears later (S3-001).
+        var aliased = DeviceAliasRules.IsIdForm(device) ? null : aliases.Resolve(ToolCategories.Display, device);
         var id = aliased ?? device;
         return Single(
             Matching(topology, id),

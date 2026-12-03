@@ -59,6 +59,7 @@
                 <TextBlock Style="{StaticResource Body}" FontWeight="SemiBold" Text="{Binding Name}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                 <TextBlock Style="{StaticResource Caption}" Text="{Binding Summary}" />
                 <TextBlock Style="{StaticResource Caption}" Text="{Binding AliasText}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                <TextBlock Style="{StaticResource Caption}" Text="使用されない別名があります" Visibility="{Binding HasAliasWarning, Converter={StaticResource BoolToVisibility}}" />
               </StackPanel>
             </DataTemplate>
           </ui:ListView.ItemTemplate>
@@ -91,6 +92,7 @@
           <Border Style="{StaticResource Surface}">
             <StackPanel>
               <ui:ListView MaxHeight="160" Background="Transparent" BorderThickness="0" ItemsSource="{Binding Selected.Aliases}" SelectedItem="{Binding SelectedAlias}" AutomationProperties.Name="別名一覧" />
+              <TextBlock Margin="0,4,0,0" Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding Selected.AliasWarning}" Visibility="{Binding Selected.HasAliasWarning, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" />
               <TextBlock Style="{StaticResource FieldLabel}" Text="別名（追加、または選択中の別名の変更）" />
               <ui:TextBox MaxLength="64" PlaceholderText="例: desk" Text="{Binding AliasName, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="別名" />
               <WrapPanel Margin="0,8,0,0">

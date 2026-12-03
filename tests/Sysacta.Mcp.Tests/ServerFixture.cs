@@ -131,6 +131,26 @@ public sealed class ServerFixture : IAsyncDisposable
 
     public IssuedClient Issue(params string[] tools) => Store.IssueClient("agent-" + Guid.NewGuid().ToString("N")[..6], null, tools);
 
+    /// <summary>
+    /// Writes an enabled flag and grants straight into the database, as an older version (or a damaged database) may have
+    /// left them: the store refuses them for tools that are not offered (S3-002), the executor must refuse them anyway.
+    /// </summary>
+    public void PlantStoredPermission(string tool, params IssuedClient[] clients)
+    {
+        using var c = Database.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE tools SET enabled = 1 WHERE tool_name = $t";
+        cmd.Parameters.AddWithValue("$t", tool);
+        Assert.Equal(1, cmd.ExecuteNonQuery());
+        foreach (var client in clients)
+        {
+            cmd.CommandText = "INSERT INTO client_permissions (client_id, tool_name, allowed) VALUES ($c, $t, 1)";
+            cmd.Parameters.AddWithValue("$c", client.Client.Id);
+            cmd.ExecuteNonQuery();
+            cmd.Parameters.RemoveAt("$c");
+        }
+    }
+
     public HttpClient Http(string? token = null)
     {
         var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{Host.BoundPort}") };

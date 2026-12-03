@@ -75,11 +75,19 @@ public sealed class AccessPolicy(IAccessStore store, TimeProvider time)
 {
     public AccessDecision Evaluate(Caller caller, SysactaTool tool)
     {
-        if (!tool.GetAvailability().IsAvailable)
+        if (tool.Descriptor.DefaultPolicy != DefaultPolicy.Experimental)
         {
-            return AccessDecision.NotAvailable;
+            return tool.GetAvailability().IsAvailable ? EvaluatePermission(caller, tool) : AccessDecision.NotAvailable;
         }
 
+        // S3-005: an experimental capability check may load an undocumented API (e.g. a private COM class). It runs only
+        // when the tool is enabled and the caller is permitted, never for a disabled tool or a caller without a grant.
+        var decision = EvaluatePermission(caller, tool);
+        return decision == AccessDecision.Allowed && !tool.GetAvailability().IsAvailable ? AccessDecision.NotAvailable : decision;
+    }
+
+    private AccessDecision EvaluatePermission(Caller caller, SysactaTool tool)
+    {
         // Local recovery actions have no permission of their own: only the local console may run them.
         if (tool.Descriptor.LocalOnly)
         {
@@ -144,8 +152,9 @@ public static class PermissionPresets
     public static IReadOnlyList<string> InitialGrants(PermissionPreset preset, IEnumerable<SysactaTool> tools, Func<string, bool> isGloballyEnabled) =>
         preset switch
         {
-            PermissionPreset.AllEnabled => [.. tools.Where(t => isGloballyEnabled(t.Name)).Select(t => t.Name)],
-            PermissionPreset.ReadOnly => [.. tools.Where(t => t.Descriptor.ReadOnly && isGloballyEnabled(t.Name)).Select(t => t.Name)],
+            // Never a tool this version does not offer (S3-002), whatever its stored global flag.
+            PermissionPreset.AllEnabled => [.. tools.Where(t => t.Descriptor.Offered && isGloballyEnabled(t.Name)).Select(t => t.Name)],
+            PermissionPreset.ReadOnly => [.. tools.Where(t => t.Descriptor.Offered && t.Descriptor.ReadOnly && isGloballyEnabled(t.Name)).Select(t => t.Name)],
             _ => [],
         };
 }

@@ -200,7 +200,7 @@ public sealed partial class DevicesViewModel : PageViewModel
     private (T? List, IReadOnlyList<DeviceAlias> Aliases) Listed<T>(string category, Func<T> list)
         where T : class
     {
-        var stored = runtime.Access.List(category);
+        var stored = runtime.Access.ListStored(category);
         try
         {
             return (list(), stored);
@@ -493,6 +493,11 @@ public sealed partial class DevicesViewModel : PageViewModel
 public sealed record DeviceItem(string Id, string Name, string Direction, string State, string Default, string Level, string Operations, bool Found, IReadOnlyList<string> Aliases)
 {
     public bool IsDisplay { get; init; }
+
+    /// <summary>Non-empty when some stored aliases of this row are never used for resolution (S3-001).</summary>
+    public string AliasWarning { get; init; } = "";
+
+    public bool HasAliasWarning => AliasWarning.Length > 0;
     public string Summary => $"{Direction} · {State}{(Default.Length == 0 ? "" : IsDisplay ? " · プライマリ" : " · 既定")}{(IsDisplay ? $" · …{Id[Math.Max(0, Id.Length - 6)..]}" : "")}";
     public string AliasText => Aliases.Count == 0 ? "" : "別名: " + string.Join(", ", Aliases);
     public string DefaultText => Default.Length == 0 ? "—" : Default;
@@ -661,6 +666,30 @@ public sealed record DeviceItem(string Id, string Name, string Direction, string
         foreach (var group in aliases.Where(a => !known.Contains(a.DeviceId)).GroupBy(a => a.DeviceId, StringComparer.OrdinalIgnoreCase))
         {
             items.Add(new DeviceItem(group.Key, "（登録済みの機器）", "—", missing, "", "—", "—", Found: false, [.. group.Select(a => a.Alias)]) { IsDisplay = isDisplay });
+        }
+
+        // Stored rows that clients never see (S3-001) are still shown on their device, so they can be renamed or removed.
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            string[] hidden = [.. aliases.Where(a => string.Equals(a.DeviceId, item.Id, StringComparison.OrdinalIgnoreCase) && !item.Aliases.Contains(a.Alias, StringComparer.OrdinalIgnoreCase)).Select(a => a.Alias)];
+            if (hidden.Length > 0)
+            {
+                items[i] = item with { Aliases = [.. item.Aliases, .. hidden] };
+            }
+        }
+
+        // Never resolved: reserved words, id-form values and values equal to a listed id (the id always wins).
+        var ids = items.Select(i => i.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (items[i].Aliases.Where(a => !DeviceAliasRules.IsUsable(a) || ids.Contains(a)).ToArray() is { Length: > 0 } unusable)
+            {
+                items[i] = items[i] with
+                {
+                    AliasWarning = $"使用されない別名: {string.Join(", ", unusable)}（デバイスIDと同じ文字列、デバイスIDの形式・波かっこを含む文字列、または予約語のため、この別名での指定は受け付けません）。別名を選んで変更または削除してください。",
+                };
+            }
         }
 
         return items;

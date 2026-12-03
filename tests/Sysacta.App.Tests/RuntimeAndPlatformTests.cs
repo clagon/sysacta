@@ -19,7 +19,7 @@ public class RuntimeAndPlatformTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows.");
         var directory = Directory.CreateTempSubdirectory("sysacta-runtime-").FullName;
-        var runtime = new SysactaRuntime(directory);
+        var runtime = new SysactaRuntime(Infrastructure.DataDirectoryLock.Acquire(directory));
         try
         {
             for (var i = 0; i < 5; i++)
@@ -39,6 +39,7 @@ public class RuntimeAndPlatformTests
         finally
         {
             await runtime.DisposeAsync();
+            runtime.DataLock.Dispose();
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try
             {
@@ -90,14 +91,15 @@ public class RuntimeAndPlatformTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows.");
         var directory = Directory.CreateTempSubdirectory("sysacta-runtime-").FullName;
-        var first = new SysactaRuntime(directory);
+        var first = new SysactaRuntime(Infrastructure.DataDirectoryLock.Acquire(directory));
         first.Audit.Write(new Core.Auditing.AuditEvent
         {
             RequestId = "left", Timestamp = DateTimeOffset.UtcNow, Source = "mcp", ToolName = "audio_set_volume", Outcome = Core.Auditing.AuditOutcome.Pending,
         });
         await first.DisposeAsync();
+        first.DataLock.Dispose();
 
-        var second = new SysactaRuntime(directory);
+        var second = new SysactaRuntime(Infrastructure.DataDirectoryLock.Acquire(directory));
         try
         {
             var e = Assert.Single(second.Audit.Query(new Infrastructure.AuditQuery()));
@@ -107,6 +109,7 @@ public class RuntimeAndPlatformTests
         finally
         {
             await second.DisposeAsync();
+            second.DataLock.Dispose();
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             Directory.Delete(directory, recursive: true);
         }

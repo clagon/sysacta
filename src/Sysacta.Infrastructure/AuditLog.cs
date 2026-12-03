@@ -328,7 +328,8 @@ public sealed class AuditLog(SysactaDatabase database, AuditLimits? limits = nul
     /// <summary>
     /// Closes intent records left by a previous process that ended before writing the final outcome: they become
     /// <see cref="AuditOutcome.Unknown"/> with <see cref="InterruptedCode"/>, since the change may or may not have
-    /// happened. Call only at startup, before any tool can run (the console is single-instance). Returns the number closed.
+    /// happened. Call only at startup, before any tool can run, by the process that owns the data directory
+    /// (<see cref="DataDirectoryLock"/>, S3-008), so no other process can have an operation in progress. Returns the number closed.
     /// </summary>
     public int RecoverInterrupted()
     {

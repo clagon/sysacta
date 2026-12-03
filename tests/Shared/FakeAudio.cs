@@ -52,6 +52,9 @@ public sealed class FakeAudioEndpoints : IAudioEndpoints
     /// <summary>When set, GetDefaultEndpointId throws OS_API_ERROR.</summary>
     public Exception? DefaultReadFailure { get; set; }
 
+    /// <summary>Thrown instead of TARGET_NOT_FOUND for an unknown id (an OS that reports a non-id string differently).</summary>
+    public Exception? UnknownIdFailure { get; set; }
+
     /// <summary>Runs on every endpoint read (e.g. to change permissions just before a write).</summary>
     public Action? OnRead { get; set; }
 
@@ -81,7 +84,8 @@ public sealed class FakeAudioEndpoints : IAudioEndpoints
                 throw new ToolFailureException(ErrorCodes.DeviceDisconnected, "The audio device was removed or disabled.");
             }
 
-            return Devices.TryGetValue(id, out var d) ? d : throw new ToolFailureException(ErrorCodes.TargetNotFound, "The specified audio device was not found.");
+            return Devices.TryGetValue(id, out var d) ? d
+                : throw UnknownIdFailure ?? new ToolFailureException(ErrorCodes.TargetNotFound, "The specified audio device was not found.");
         }
     }
 
@@ -274,7 +278,16 @@ public sealed class FakeDefaultEndpointWriter(FakeAudioEndpoints audio) : IAudio
     private int _openHandles;
     public int OpenHandles => Volatile.Read(ref _openHandles);
 
-    public ToolAvailability GetAvailability() => Availability;
+    private int _availabilityChecks;
+
+    /// <summary>Capability checks (in production: loading the undocumented COM class).</summary>
+    public int AvailabilityChecks => Volatile.Read(ref _availabilityChecks);
+
+    public ToolAvailability GetAvailability()
+    {
+        Interlocked.Increment(ref _availabilityChecks);
+        return Availability;
+    }
 
     public IAudioDefaultEndpointChange Open()
     {

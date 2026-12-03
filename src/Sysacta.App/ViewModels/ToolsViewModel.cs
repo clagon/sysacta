@@ -22,7 +22,11 @@ public sealed partial class ToolsViewModel(SysactaRuntime runtime) : PageViewMod
     {
         var states = await Task.Run(() => runtime.Registry.All.ToDictionary(
             t => t.Name,
-            t => (Enabled: runtime.Access.IsToolEnabled(t.Name), Availability: t.GetAvailability())));
+            t =>
+            {
+                var enabled = runtime.Access.IsToolEnabled(t.Name);
+                return (Enabled: enabled, Availability: AvailabilityFor(t, enabled));
+            }));
         if (Categories.Count > 0)
         {
             foreach (var item in Categories.SelectMany(c => c.Items))
@@ -45,6 +49,13 @@ public sealed partial class ToolsViewModel(SysactaRuntime runtime) : PageViewMod
             Categories.Add(new ToolCategoryGroup(CategoryLabel(group.Key), [.. items]));
         }
     }
+
+    /// <summary>
+    /// The capability of a disabled experimental tool is not checked (S3-005): the check may load an undocumented API.
+    /// Null means "not checked"; enabling the tool saves first and the refresh that follows checks it off the UI thread.
+    /// </summary>
+    internal static ToolAvailability? AvailabilityFor(SysactaTool tool, bool enabled) =>
+        tool.Descriptor.DefaultPolicy == DefaultPolicy.Experimental && !enabled ? null : tool.GetAvailability();
 
     internal Task<bool> SetEnabledAsync(ToolItem item, bool enabled) => RunAsync(async () =>
     {
@@ -90,7 +101,7 @@ public sealed partial class ToolCategoryGroup(string name, IReadOnlyList<ToolIte
     [RelayCommand]
     private void EnableAll()
     {
-        foreach (var item in Items.Where(i => i.IsAvailable && !i.IsExperimental && !i.IsOffByDefault))
+        foreach (var item in Items.Where(i => i.IsOffered && i.IsAvailable && !i.IsExperimental && !i.IsOffByDefault))
         {
             item.IsEnabled = true;
         }
@@ -114,7 +125,13 @@ public sealed partial class ToolItem : ObservableObject
     /// <summary>The console test has no argument input, so tools with a required argument need fixed ones.</summary>
     private readonly bool _needsArguments;
 
-    public ToolItem(ToolsViewModel owner, SysactaTool tool, bool enabled, ToolAvailability? precomputedAvailability = null)
+    public ToolItem(ToolsViewModel owner, SysactaTool tool, bool enabled)
+        : this(owner, tool, enabled, ToolsViewModel.AvailabilityFor(tool, enabled))
+    {
+    }
+
+    /// <param name="availability">Null when the capability was deliberately not checked (disabled experimental tool).</param>
+    public ToolItem(ToolsViewModel owner, SysactaTool tool, bool enabled, ToolAvailability? availability)
     {
         _owner = owner;
         _isEnabled = enabled;
@@ -126,6 +143,7 @@ public sealed partial class ToolItem : ObservableObject
         Description = tool.Descriptor.Description;
         IsExperimental = tool.Descriptor.DefaultPolicy == DefaultPolicy.Experimental;
         IsOffByDefault = tool.Descriptor.DefaultPolicy == DefaultPolicy.Off;
+        IsOffered = tool.Descriptor.Offered;
         Caution = CautionFor(tool.Name);
         if (tool.Name == "notification_send")
         {
@@ -140,7 +158,7 @@ public sealed partial class ToolItem : ObservableObject
             DefaultPolicy.Off => "既定で無効・注意が必要な操作",
             _ => "実験的・非公開APIを使用",
         };
-        ApplyAvailability(precomputedAvailability ?? tool.GetAvailability());
+        ApplyAvailability(availability);
     }
 
     public JsonElement? TestArguments { get; }
@@ -153,6 +171,9 @@ public sealed partial class ToolItem : ObservableObject
     public string PolicyLabel { get; }
     public bool IsExperimental { get; }
     public bool IsOffByDefault { get; }
+
+    /// <summary>False for a tool this version does not offer: it can be disabled but never enabled (S3-002).</summary>
+    public bool IsOffered { get; }
 
     /// <summary>What the local user must be able to do before enabling the tool (physical recovery), or "".</summary>
     public string Caution { get; }
@@ -177,15 +198,31 @@ public sealed partial class ToolItem : ObservableObject
     };
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanToggle))]
     private bool _isAvailable;
 
+    /// <summary>True while the capability of a disabled experimental tool has deliberately not been checked (S3-005).</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanToggle))]
+    private bool _isCapabilityUnchecked;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAvailabilityText))]
     private string _availabilityText = "";
+
+    public bool HasAvailabilityText => AvailabilityText.Length > 0;
+
+    /// <summary>
+    /// Disabling is always possible, whatever the capability. Enabling needs an offered tool that is available or whose
+    /// capability is checked only once it is enabled (experimental).
+    /// </summary>
+    public bool CanToggle => IsEnabled || (IsOffered && (IsAvailable || IsCapabilityUnchecked));
 
     [ObservableProperty]
     private bool _canTest;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanToggle))]
     private bool _isEnabled;
 
     [ObservableProperty]
@@ -196,13 +233,23 @@ public sealed partial class ToolItem : ObservableObject
 
     private bool _applyingStoredValue;
 
-    internal void ApplyAvailability(ToolAvailability availability)
+    internal void ApplyAvailability(ToolAvailability? checkedAvailability)
     {
+        IsCapabilityUnchecked = checkedAvailability is null;
+        if (checkedAvailability is not { } availability)
+        {
+            IsAvailable = false;
+            AvailabilityText = "無効のため、この環境で使えるかはまだ確認していません。有効にすると確認します（確認できない場合は利用できません）。";
+            CanTest = false;
+            return;
+        }
+
         IsAvailable = availability.IsAvailable;
         AvailabilityText = availability.IsAvailable ? ""
             : Name == "notification_send" ? "通知を登録できないため利用できません。スタートメニューの「Sysacta」がこの Sysacta のものでない場合（別の場所にあるコピーが登録したものを含む）は、そのコピーを使うか、ショートカットを取り除いて Sysacta を再起動してください。"
             : Name == "app_launch" ? "Sysacta を管理者として実行しているため使えません。起動したアプリに管理者権限が引き継がれるのを防ぐためです。標準ユーザーとして Sysacta を起動し直してください。"
             : Name is "bluetooth_connect" or "bluetooth_disconnect" ? "Bluetooth 機器の接続・切断は提供していません。この PC の「設定」>「Bluetooth とデバイス」から操作してください。"
+            : !IsOffered ? "この版では提供していません。有効にすることも、クライアントに許可することもできません。"
             : $"この環境では利用できません: {availability.Reason}";
         CanTest = (TestArguments is not null || (_readOnly && !_needsArguments)) && availability.IsAvailable;
     }
@@ -222,6 +269,14 @@ public sealed partial class ToolItem : ObservableObject
 
     partial void OnIsEnabledChanged(bool value)
     {
+        if (value && !IsOffered && !_applyingStoredValue)
+        {
+            _applyingStoredValue = true;
+            IsEnabled = false;
+            _applyingStoredValue = false;
+            return;
+        }
+
         if (!_applyingStoredValue)
         {
             _ = _saver.ChangedAsync();

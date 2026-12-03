@@ -239,6 +239,18 @@ public class AccessStoreTests
     [InlineData("01234567890123456789012345678901234567890123456789012345678901234")]
     [InlineData("bt-0123456789abcdef0123456789abcdef")] // id-shaped (of any category) even when no such device is known
     [InlineData("net-0123456789abcdef0123456789abcdef")]
+    // S3-001: every category's id form in any case, including invalid ids such as Guid.Empty, is reserved.
+    [InlineData("NET-0123456789ABCDEF0123456789ABCDEF")]
+    [InlineData("Bt-0123456789abcdef0123456789abcdef")]
+    [InlineData("display-0123456789abcdef0123456789abcdef")]
+    [InlineData("DISPLAY-00000000000000000000000000000000")]
+    [InlineData("{0.0.0.00000000}.{0a1b2c3d-0000-4000-8000-0123456789ab}")]
+    [InlineData("{0.0.1.00000000}.{0A1B2C3D-0000-4000-8000-0123456789AB}")]
+    [InlineData("{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}")]
+    [InlineData(@"SWD\MMDEVAPI\{0.0.0.00000000}.{0a1b2c3d-0000-4000-8000-0123456789ab}")]
+    // Braces are reserved for (opaque) audio endpoint ids in every category.
+    [InlineData("{desk}")]
+    [InlineData("desk}")]
     public void Invalid_aliases_are_rejected(string alias)
     {
         using var t = new TempDatabase();

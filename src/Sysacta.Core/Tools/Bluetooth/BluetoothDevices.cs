@@ -122,9 +122,11 @@ public static partial class BluetoothDevices
             throw new ToolFailureException(ErrorCodes.InvalidArgument, "Reserved names such as 'all' and 'default' are not accepted; specify one device id or alias.");
         }
 
-        if (IsId(device))
+        if (DeviceAliasRules.IsIdForm(device))
         {
-            return (device, false);
+            return IsId(device)
+                ? (device, false)
+                : throw new ToolFailureException(ErrorCodes.TargetNotFound, "The specified Bluetooth device was not found. Use bluetooth_list_devices for ids.");
         }
 
         return aliases.Resolve(ToolCategories.Bluetooth, device) is { } aliased
