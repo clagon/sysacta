@@ -197,20 +197,29 @@ public class ConnectionLimitTests
     }
 
     [Fact]
-    public async Task On_an_all_interfaces_bind_local_clients_are_not_limited_individually()
+    public async Task Keys_come_from_the_peer_of_a_real_accepted_socket()
     {
-        // Production policy (no LimitLoopbackPeers) on a non-loopback bind: loopback peers mixed with remote ones.
-        await using var f = await ServerFixture.StartAsync(new ServerEndpointOptions { BindAddress = IPAddress.Any, Port = 0, MaxConnectionsPerAddress = 1, MaxConcurrentConnections = 8 });
-        var limiter = f.Host.LastBuiltConnections!;
+        // The limiter sees the accepted socket's RemoteEndPoint. Real non-loopback peers need a non-loopback bind, which
+        // the automated tests never use (isolated loopback host only); they are covered by the synthetic keys above and
+        // manual test Y2. The production policy on loopback is covered by the integration tests below.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            client.Bind(new IPEndPoint(PeerA, 0));
+        }
+        catch (SocketException)
+        {
+            Assert.Skip($"This OS cannot use {PeerA} as a separate loopback source address.");
+        }
 
-        using var held1 = await ConnectFrom(IPAddress.Loopback, f);
-        using var held2 = await ConnectFrom(IPAddress.Loopback, f);
-        await using var c = await f.ClientAsync(f.Issue("audio_get_state").Token);
+        var accepting = listener.AcceptSocketAsync(Ct).AsTask();
+        await client.ConnectAsync(listener.LocalEndpoint, Ct);
+        using var accepted = await accepting;
 
-        Assert.NotEmpty(await c.ListToolsAsync(cancellationToken: Ct));
-        Assert.Equal(0, limiter.TrackedAddresses);
-        // A remote peer on the same bind is limited (key from the socket; the real remote path is 3C: Y2).
-        Assert.Equal("192.0.2.10", limiter.KeyFor(new IPEndPoint(IPAddress.Parse("192.0.2.10"), 1)));
+        Assert.Null(new ConnectionLimiter(1, limitLoopback: false).KeyFor(accepted.RemoteEndPoint));
+        Assert.Equal("127.0.0.2", new ConnectionLimiter(1, limitLoopback: true).KeyFor(accepted.RemoteEndPoint));
     }
 
     [Fact]

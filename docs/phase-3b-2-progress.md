@@ -6,7 +6,8 @@
 |---|---|
 | 基点(最新 main) | `eb9d2e2caae88a3e15572bc363856072821993ab`(#29 Phase 3B-1 と #30 3B-2 定義のマージ後) |
 | ブランチ | `phase-3b-2` |
-| 実装 SHA | `cb69aea`(初版)、`35acd26`(進捗記録)、レビュー対応は下記「独立レビュー」 |
+| 実装 SHA | `cb69aea`(初版)、`35acd26`(進捗記録)、`09de166`(独立レビュー対応)、`b4a2f1b`(再レビューの記録)、PR レビュー対応は下記 |
+| PR | [clagon/sysacta#31](https://github.com/clagon/sysacta/pull/31)(自動マージなし) |
 
 ## 対応表
 
@@ -50,7 +51,7 @@
 `tests/Sysacta.Mcp.Tests/ConnectionLimitTests.cs`(23 件)。既存のテストホスト(ループバック・空きポート・合成 DB)だけを使う。独立した接続元は 127.0.0.2 / 127.0.0.3 からの bind + `LimitLoopbackPeers`(テスト時の制限ポリシー)、本番のループバック例外は 127.0.0.1 で別に確認。OS が 127.0.0.2 を送信元に使えない場合は `Assert.Skip`(単体テストだけの確認範囲になる)。待機は `Wait.Until`(10 秒の有限待機)と受信期限で判定し、固定 sleep で成功を判定しない(遅いツールのテストだけが「期限を何度か過ぎても切られない」ことの確認に 3 秒待つ)。
 
 - 単体: キーの正規化(IPv4-mapped、スコープ、IPv6)、本番でのループバック例外とテスト方針、IP のない接続元の共有キー、拒否時に数が変わらない・0 件の削除・同じ接続元の再取得、64 並行取得で正確に 16、50 接続元 × 2000 回の churn 後に表が空、`next` の正常終了・例外・取消で 1 回だけ解放、拒否された接続が HTTP 段階に届かない。
-- 実 TCP: 同じ接続元の 3 本目(転送ヘッダー付き)がすぐ閉じられ、数は 2 のまま、監査件数が増えない、別の接続元は利用でき、解放後に同じ接続元が再接続できる。127.0.0.1 から上限 1 で複数接続を保持しても MCP クライアント 2 つが tools/list できる(共有 peer の正規利用)。ヘッダー未完了の接続(ヘッダー期限 1 秒・keep-alive 1 分)、何も送らない接続とアイドルの keep-alive 接続(keep-alive 1 秒・ヘッダー 1 分)がそれぞれの期限で閉じられ枠が戻る。`0.0.0.0` 待受(本番の方針)で 127.0.0.1 からの接続が上限 1 を超えても個別に数えられず、MCP クライアントが利用できる(遠隔の接続元が同じ待受で制限されることはキー計算で確認。実際の遠隔接続は 3C: Y2)。期限 1 秒で遅いツール(合成 `system_set_block`)の応答待ち 3 秒が切られず成功し、その後の再接続で tools/list が成功。停止・再起動で新しい表は空、旧接続は旧表だけを減らす。2 接続元 40 本の短命接続の後に表が空。範囲外の設定で `ApplyAsync` が失敗し前の設定・ポートで稼働を続ける、`StartAsync` は `Faulted`。
+- 実 TCP: 同じ接続元の 3 本目(転送ヘッダー付き)がすぐ閉じられ、数は 2 のまま、監査件数が増えない、別の接続元は利用でき、解放後に同じ接続元が再接続できる。127.0.0.1 から上限 1 で複数接続を保持しても MCP クライアント 2 つが tools/list できる(共有 peer の正規利用)。ヘッダー未完了の接続(ヘッダー期限 1 秒・keep-alive 1 分)、何も送らない接続とアイドルの keep-alive 接続(keep-alive 1 秒・ヘッダー 1 分)がそれぞれの期限で閉じられ枠が戻る。実際に受け付けたソケットの接続元(127.0.0.2)から、本番の方針ではキーなし(ループバック)、テスト方針では `127.0.0.2` になる。**自動テストは全インターフェース(`0.0.0.0`)で待ち受けない**(PR レビューを受け、隔離したループバックのテストホストだけにした。下記)。非ループバック待受での確認範囲は、ループバック上の本番方針の統合テスト(127.0.0.1 の共有で締め出されない)+ 合成の非ループバック接続元のキー(単体)+ 独立した接続元の実 TCP テスト(127.0.0.2/127.0.0.3)+ 認証済み MCP の動作に分け、実際に別 PC から非ループバック待受へ接続する確認は 3C: Y2 に残す。期限 1 秒で遅いツール(合成 `system_set_block`)の応答待ち 3 秒が切られず成功し、その後の再接続で tools/list が成功。停止・再起動で新しい表は空、旧接続は旧表だけを減らす。2 接続元 40 本の短命接続の後に表が空。範囲外の設定で `ApplyAsync` が失敗し前の設定・ポートで稼働を続ける、`StartAsync` は `Faulted`。
 - 変異確認: 上限判定を無効化し `KeepAliveTimeout` の設定を外すと 7 件が失敗することを確認(元に戻した)。
 - 既存: Host/Origin・認証・429/Retry-After・要求予算・認証枠・本文制限・監査・転送ヘッダー無視(`HostConfigurationTests` ほか)はそのまま成功。独立した TypeScript MCP クライアントの smoke は CI で維持。
 
@@ -91,9 +92,10 @@
 | Linux/WSL (.NET SDK 10) | `dotnet build Sysacta.sln -c Release` | 警告 0・エラー 0 |
 | Linux/WSL | `dotnet test Sysacta.sln -c Release` | Core 1102、Mcp 181、Infrastructure 96 成功(レビュー対応後。Mcp は 2 回連続)。Windows.Tests は 62 件スキップ(Windows 専用)、App.Tests は WPF のため対象外 |
 | Linux/WSL | `ConnectionLimitTests` を 3 回連続実行(初版) | 3 回とも 22 件成功 |
-| Windows CI | build / test / app smoke | (下記に追記) |
+| Windows CI (`b4a2f1b`) | [run 47142710997](https://github.com/clagon/sysacta/actions/runs/47142710997)(job 144382274554): build / test / app smoke | build 警告・エラー 0。App 78、Core 1102、Infrastructure 96、Mcp 181、Windows 127 成功(計 1584、失敗 0)。スキップ 11 件はすべて Windows.Tests の実機テスト(実デバイスの音声・メディアセッション・DDC/CI ディスプレイが必要で、CI ランナーにはない)。app smoke 成功 |
+| Windows CI(PR レビュー対応後) | 最終 SHA の結果を下に追記 | — |
 
-全体の並列実行で 1 回、既存の `AuditCapacityTests.Concurrent_writes_maintenance_queries_and_exports_stay_consistent_and_bounded` が失敗し、単独では成功、再実行の全体でも成功した。phase-2b-progress.md に記録済みの負荷による既存の不安定さで、今回の変更とは関係しない(3B の範囲外として未修正)。
+全体の並列実行で 1 回、既存の `AuditCapacityTests.Concurrent_writes_maintenance_queries_and_exports_stay_consistent_and_bounded` が失敗し、単独では成功、再実行の全体でも成功した。phase-2b-progress.md に記録済みの負荷による既存の不安定さで、今回の変更とは関係しない(3B の範囲外として未修正。引き続き記録する)。
 
 ## 独立レビュー
 
@@ -111,6 +113,12 @@
 | ブラウザーのページがループバックへ多数の接続を張れる(既存) | 情報 | セキュリティ | 残存リスクに追記 |
 
 **再レビュー(`09de166`、対象 `cb69aea..09de166`)**: 新しい指摘なし。期限の記述とテストの分離、`0.0.0.0` 待受のテスト、`Barrier` 化、SQLite の拡張コード(別名の `(category, alias)` 主キー → 1555、`ux_registered_apps_file` → 2067)がスキーマと一致し、重複の既存テスト(INSERT・UPDATE の両経路)が実際に通ることを確認。`0.0.0.0` 待受のテストは開発機の Windows でファイアウォールの確認が出得る(CI では問題なし)。
+
+**PR レビュー(リポジトリ所有者、head `b4a2f1b`)**: 本番コードにマージを妨げる問題なし。指摘は低 1 件。
+
+| 指摘 | 重要度 | 対応 |
+|---|---|---|
+| `On_an_all_interfaces_bind_local_clients_are_not_limited_individually` が通常の `dotnet test` で `0.0.0.0` に待ち受ける(LAN から到達し得る、Windows Firewall の確認が出得る)。隔離したローカルテストホストだけという方針と揃える | 低 | テストを削除し、実際に受け付けたソケットの接続元でキーを確かめる単体テスト `Keys_come_from_the_peer_of_a_real_accepted_socket`(ループバックの一時リスナー)に置き換えた。確認範囲の分担は上記の回帰テストと manual-tests Y2 に記録。本番の接続制限・公開範囲は変更なし。自動テストで `IPAddress.Any` / `IPv6Any` に待ち受けるものがないことを確認 |
 
 確認された主な点: 接続ミドルウェアは HTTP 解析・認証・DB より前で、全体上限はその外側(release/10.0 の `KestrelServerImpl.OnBind`)。拒否時は HTTP 応答・監査・DB なし。キーの正規化、`unknown` の共有キー、`0.0.0.0` 待受で遠隔の接続元がループバックを名乗れないこと(ローカルの中継を除く)、表の件数が開いている接続数以下、解放は `finally` で 1 回、起動ごとの表、`Build` を `try` に入れた変更で `ApplyAsync` の復元が維持されること。`UserFacingException` の全生成箇所が固定文(定数・自前の数値・`AppRules` / `AppSettings.Validate` / `RefusalText` の固定文)であること、App に他の例外文の表示経路がないこと、MCP の経路・認可・開始点・retryable・データ所有権に影響しないこと。
 
