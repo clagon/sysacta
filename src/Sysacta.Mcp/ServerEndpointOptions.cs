@@ -45,7 +45,31 @@ public sealed record ServerEndpointOptions
     /// <summary>Like <see cref="AuthFailuresPerMinutePerAddress"/>, for all addresses together (SEC-06).</summary>
     public int AuditedRejectionsPerMinute { get; init; } = 120;
 
+    /// <summary>Open TCP connections of all peers together (Kestrel's limit, applied before the per-address one).</summary>
     public int MaxConcurrentConnections { get; init; } = 64;
+
+    /// <summary>
+    /// Open TCP connections per non-loopback socket peer address, counted when the connection is accepted, before any
+    /// HTTP is read (S3-003). Excess connections are closed at once. 1..<see cref="MaxConcurrentConnections"/>; a quarter
+    /// of it, so one peer (or one NAT) cannot hold every slot. Loopback peers (local clients and a local reverse proxy)
+    /// are not limited individually, see <see cref="ConnectionLimiter"/>.
+    /// </summary>
+    public int MaxConnectionsPerAddress { get; init; } = 16;
+
+    /// <summary>
+    /// Time to receive a request's headers, counted from its first byte, before Kestrel closes the connection (Kestrel
+    /// default: 30 s). A new connection that sends nothing is bounded by <see cref="KeepAliveTimeout"/> instead.
+    /// </summary>
+    public TimeSpan RequestHeadersTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Idle time before the first request and between requests before Kestrel closes the connection (Kestrel default: 130 s). Not a
+    /// limit on a running request or its streamed response.
+    /// </summary>
+    public TimeSpan KeepAliveTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Tests only: apply <see cref="MaxConnectionsPerAddress"/> to loopback peers too (e.g. 127.0.0.2).</summary>
+    internal bool LimitLoopbackPeers { get; init; }
 
     public bool IsLoopbackOnly => IPAddress.IsLoopback(BindAddress);
 }

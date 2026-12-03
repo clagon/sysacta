@@ -1,3 +1,4 @@
+using Sysacta.Core;
 using Sysacta.Core.Security;
 using Sysacta.Core.Tools;
 
@@ -62,9 +63,9 @@ public class NotOfferedToolTests
         foreach (var n in NotOffered)
         {
             Assert.False(store.IsToolEnabled(n));
-            Assert.Throws<InvalidOperationException>(() => store.SetToolEnabled(n, true));
-            Assert.Throws<InvalidOperationException>(() => store.SetClientGrant(client.Client.Id, n, true));
-            Assert.Throws<InvalidOperationException>(() => store.IssueClient("c2", null, ["audio_set_volume", n]));
+            Assert.Throws<UserFacingException>(() => store.SetToolEnabled(n, true));
+            Assert.Throws<UserFacingException>(() => store.SetClientGrant(client.Client.Id, n, true));
+            Assert.Throws<UserFacingException>(() => store.IssueClient("c2", null, ["audio_set_volume", n]));
 
             // A value planted by an older version can still be removed.
             Exec(t.Database, "UPDATE tools SET enabled = 1 WHERE tool_name = $n", ("$n", n));

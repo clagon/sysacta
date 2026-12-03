@@ -3,6 +3,7 @@ using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sysacta.App.Platform;
+using Sysacta.Core;
 using Sysacta.Infrastructure;
 using Wpf.Ui.Controls;
 
@@ -92,7 +93,7 @@ public sealed partial class GeneralViewModel(SysactaRuntime runtime, Func<System
     {
         if (await runtime.SaveSettingsAsync(s => s with { Theme = (ThemePreference)index }, restartIfRunning: false) is { } error)
         {
-            throw new InvalidOperationException(error);
+            throw new UserFacingException(error);
         }
     }, "テーマを保存できませんでした");
 

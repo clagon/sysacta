@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Sysacta.Core;
 using Sysacta.Core.Security;
 using Sysacta.Core.Tools;
 using Sysacta.Core.Tools.Audio;
@@ -44,7 +45,7 @@ public class TargetIdentityTests
         // Registration rejects the id form of an absent display in any case; an older version may have stored it.
         foreach (var alias in new[] { DisplayB, DisplayB.ToUpperInvariant(), "Display-" + DisplayB[8..] })
         {
-            Assert.Throws<ArgumentException>(() => f.Store.SetAlias("display", DisplayA, alias, [DisplayA]));
+            Assert.Throws<UserFacingException>(() => f.Store.SetAlias("display", DisplayA, alias, [DisplayA]));
         }
 
         InsertLegacyAlias(f, "display", DisplayA, DisplayB);
@@ -76,7 +77,7 @@ public class TargetIdentityTests
 
         foreach (var alias in new[] { AudioB, AudioB.ToUpperInvariant(), @"SWD\MMDEVAPI\" + AudioB, "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}" })
         {
-            Assert.Throws<ArgumentException>(() => f.Store.SetAlias("audio", AudioA, alias, [AudioA]));
+            Assert.Throws<UserFacingException>(() => f.Store.SetAlias("audio", AudioA, alias, [AudioA]));
         }
 
         InsertLegacyAlias(f, "audio", AudioA, AudioB.ToUpperInvariant());
@@ -128,7 +129,7 @@ public class TargetIdentityTests
         const string UnknownB = "{stable}.{endpoint-b}";
         await using var f = await ServerFixture.StartAsync();
         f.AudioDevice.Devices[AudioA] = new(AudioA, "Speakers A", AudioDirection.Output, AudioDeviceState.Active, 0.5f, false);
-        Assert.Throws<ArgumentException>(() => f.Store.SetAlias("audio", AudioA, UnknownB, [AudioA])); // braces are never an alias
+        Assert.Throws<UserFacingException>(() => f.Store.SetAlias("audio", AudioA, UnknownB, [AudioA])); // braces are never an alias
         InsertLegacyAlias(f, "audio", AudioA, UnknownB);
         InsertLegacyAlias(f, "audio", AudioA, "{desk}");
         switch (state)
@@ -211,9 +212,9 @@ public class TargetIdentityTests
         Assert.Equal(ErrorCodes.TargetNotFound, (await Call(f, "bluetooth_get_state", new { device = FakeBluetooth.Mouse.ToUpperInvariant() })).Error?.Code);
 
         // Registration rejects the reserved forms of every category in every category.
-        Assert.Throws<ArgumentException>(() => f.Store.SetAlias("network", wired, "BT-" + FakeBluetooth.Mouse[3..], [wired]));
-        Assert.Throws<ArgumentException>(() => f.Store.SetAlias("bluetooth", FakeBluetooth.Headphones, "Net-" + spare[4..], [FakeBluetooth.Headphones]));
-        Assert.Throws<ArgumentException>(() => f.Store.SetAlias("network", wired, "net-00000000000000000000000000000000", [wired]));
+        Assert.Throws<UserFacingException>(() => f.Store.SetAlias("network", wired, "BT-" + FakeBluetooth.Mouse[3..], [wired]));
+        Assert.Throws<UserFacingException>(() => f.Store.SetAlias("bluetooth", FakeBluetooth.Headphones, "Net-" + spare[4..], [FakeBluetooth.Headphones]));
+        Assert.Throws<UserFacingException>(() => f.Store.SetAlias("network", wired, "net-00000000000000000000000000000000", [wired]));
     }
 
     [Fact]

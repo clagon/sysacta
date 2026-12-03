@@ -1,6 +1,8 @@
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Sysacta.Core;
 using Sysacta.Core.Auditing;
+using Sysacta.Core.Tools;
 using Wpf.Ui.Controls;
 
 namespace Sysacta.App.ViewModels;
@@ -64,19 +66,7 @@ public abstract partial class PageViewModel : ObservableObject
             await work();
             return true;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
-        {
-            // Thrown by Sysacta's own stores and validation with user-facing text (no paths or internals).
-            Notify(InfoBarSeverity.Error, failureTitle, ex.Message);
-            return false;
-        }
-        catch (Sysacta.Core.Tools.ToolFailureException)
-        {
-            // An OS adapter refused or failed (fixed English text meant for agents); show fixed local text instead.
-            Notify(InfoBarSeverity.Error, failureTitle, "Windows から必要な情報を取得できませんでした。しばらくしてからやり直してください。");
-            return false;
-        }
-        catch (Exception ex) when (ex is System.IO.IOException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException or System.Security.SecurityException)
+        catch (Exception ex) when (IsRecoverable(ex))
         {
             Notify(InfoBarSeverity.Error, failureTitle, SafeMessage(ex));
             return false;
@@ -88,15 +78,33 @@ public abstract partial class PageViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Fixed user-facing text for OS / file / database failures. Their own messages can contain local paths or SQL,
-    /// which must not be shown (AGENTS.md rule 5); the type name helps a bug report.
+    /// Failures that <see cref="RunAsync"/> reports and recovers from (returns false). Anything else (cancellation, COM or
+    /// fatal errors) propagates unchanged, as before S3-006.
     /// </summary>
-    public static string SafeMessage(Exception ex) => (ex switch
+    internal static bool IsRecoverable(Exception ex) => ex is UserFacingException or ToolFailureException
+        or InvalidOperationException or ArgumentException or System.IO.IOException or Microsoft.Data.Sqlite.SqliteException
+        or UnauthorizedAccessException or System.Security.SecurityException;
+
+    /// <summary>
+    /// Text shown for a failure (S3-006, AGENTS.md rule 5). Only <see cref="UserFacingException"/> carries Sysacta's own
+    /// text; every other exception, including <see cref="ArgumentException"/> / <see cref="InvalidOperationException"/>
+    /// (the BCL, SQLite and Windows throw them too) gets fixed text by category, because its message, inner exception
+    /// or stack trace can contain paths, SQL or input values. The type name helps a bug report.
+    /// </summary>
+    public static string SafeMessage(Exception ex) => ex switch
     {
-        UnauthorizedAccessException or System.Security.SecurityException => "アクセスが拒否されました。ファイルや設定の権限を確認してください。",
-        Microsoft.Data.Sqlite.SqliteException => "データベースの操作に失敗しました。しばらくしてからやり直してください。",
-        _ => "ファイルまたはデータベースにアクセスできませんでした。",
-    }) + $" ({ex.GetType().Name})";
+        UserFacingException => ex.Message,
+        // An OS adapter refused or failed: its text is fixed English meant for agents, so show fixed local text.
+        ToolFailureException => "Windows から必要な情報を取得できませんでした。しばらくしてからやり直してください。",
+        _ => (ex switch
+        {
+            UnauthorizedAccessException or System.Security.SecurityException => "アクセスが拒否されました。ファイルや設定の権限を確認してください。",
+            Microsoft.Data.Sqlite.SqliteException => "データベースの操作に失敗しました。しばらくしてからやり直してください。",
+            System.IO.IOException => "ファイルまたはデータベースにアクセスできませんでした。",
+            System.ComponentModel.Win32Exception or System.Runtime.InteropServices.ExternalException => "Windows が操作を拒否したか、失敗しました。しばらくしてからやり直してください。",
+            _ => "予期しないエラーが発生しました。操作をやり直してください。",
+        }) + $" ({ex.GetType().Name})",
+    };
 }
 
 /// <summary>

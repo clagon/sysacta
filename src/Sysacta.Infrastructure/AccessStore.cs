@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Sysacta.Core;
 using Sysacta.Core.Devices;
 using Sysacta.Core.Security;
 using Sysacta.Core.Tools;
@@ -128,7 +129,7 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         var client = GetClient(clientId) ?? throw new InvalidOperationException("Unknown client.");
         if (client.IsRevoked)
         {
-            throw new InvalidOperationException("A revoked client cannot be re-issued. Issue a new client instead.");
+            throw new UserFacingException("取り消したクライアントは再発行できません。新しいクライアントを発行してください。");
         }
 
         var (token, hash) = ClientTokens.Generate();
@@ -203,7 +204,7 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         var notOffered = _notOffered;
         if (toolNames.Any(notOffered.Contains))
         {
-            throw new InvalidOperationException(NotOfferedMessage);
+            throw new UserFacingException(NotOfferedMessage);
         }
     }
 
@@ -274,25 +275,25 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         alias = alias.Trim();
         if (alias.Length is 0 or > 64 || alias.Any(char.IsControl))
         {
-            throw new ArgumentException("別名は制御文字を含まない1〜64文字で入力してください。");
+            throw new UserFacingException("別名は制御文字を含まない1〜64文字で入力してください。");
         }
 
         if (DeviceAliasRules.Reserved.Contains(alias))
         {
-            throw new ArgumentException("「all」と「default」は予約語のため別名にできません。");
+            throw new UserFacingException("「all」と「default」は予約語のため別名にできません。");
         }
 
         // An id-form alias of any category, in any case, would never be used (an id-form input is an id) or could shadow an
         // id that appears later (S3-001).
         if (DeviceAliasRules.IsIdForm(alias))
         {
-            throw new ArgumentException("デバイスIDの形式の文字列や、波かっこ（{ }）を含む文字列は別名にできません。");
+            throw new UserFacingException("デバイスIDの形式の文字列や、波かっこ（{ }）を含む文字列は別名にできません。");
         }
 
         // Ids already registered count as known even while their device is not connected.
         if (knownDeviceIds.Concat(ListStored(category).Select(a => a.DeviceId)).Contains(alias, StringComparer.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("デバイスIDと同じ文字列は別名にできません。");
+            throw new UserFacingException("デバイスIDと同じ文字列は別名にできません。");
         }
 
         return alias;
@@ -306,14 +307,14 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         {
             changed = Execute(c, sql, parameters);
         }
-        catch (SqliteException ex) when (ex.SqliteErrorCode == 19) // SQLITE_CONSTRAINT
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 1555) // SQLITE_CONSTRAINT_PRIMARYKEY on (category, alias) only
         {
-            throw new ArgumentException("同じ別名がすでに登録されています。");
+            throw new UserFacingException("同じ別名がすでに登録されています。");
         }
 
         if (changed == 0)
         {
-            throw new InvalidOperationException("別名が見つかりません。再読み込みしてください。");
+            throw new UserFacingException("別名が見つかりません。再読み込みしてください。");
         }
     }
 
@@ -339,7 +340,7 @@ public sealed class AccessStore(SysactaDatabase database, TimeProvider time, Aut
         name = name.Trim();
         if (name.Length is 0 or > 64 || name.Any(char.IsControl))
         {
-            throw new ArgumentException("Client name must be 1-64 printable characters.", nameof(name));
+            throw new UserFacingException("クライアント名は制御文字を含まない1〜64文字で入力してください。");
         }
 
         return name;

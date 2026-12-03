@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.Data.Sqlite;
+using Sysacta.Core;
 using Sysacta.Core.Auditing;
 using Sysacta.Core.Security;
 using Sysacta.Core.Tools;
@@ -89,7 +90,7 @@ public class MigrationTests
             SysactaDatabase.Execute(c, "PRAGMA user_version = 99;");
         }
 
-        Assert.Throws<InvalidOperationException>(() => t.Database.Migrate());
+        Assert.Throws<UserFacingException>(() => t.Database.Migrate());
     }
 
     [Fact]
@@ -208,7 +209,7 @@ public class AccessStoreTests
         store.SetClientExpiry(issued.Client.Id, null);
         store.RevokeClient(issued.Client.Id);
         Assert.Equal(AuthFailure.Revoked, auth.Authenticate("Bearer " + reissued.Token).Failure);
-        Assert.Throws<InvalidOperationException>(() => store.ReissueClient(issued.Client.Id));
+        Assert.Throws<UserFacingException>(() => store.ReissueClient(issued.Client.Id));
 
         store.DeleteClient(issued.Client.Id);
         Assert.Null(store.GetClient(issued.Client.Id));
@@ -256,7 +257,7 @@ public class AccessStoreTests
         using var t = new TempDatabase();
         t.Database.Migrate();
         var store = new AccessStore(t.Database, TimeProvider.System, new AuthorizationGate());
-        Assert.Throws<ArgumentException>(() => store.SetAlias("audio", "dev-1", alias, ["dev-1"]));
+        Assert.Throws<UserFacingException>(() => store.SetAlias("audio", "dev-1", alias, ["dev-1"]));
     }
 
     [Fact]
@@ -269,7 +270,7 @@ public class AccessStoreTests
 
         Assert.Equal("dev-1", store.Resolve("audio", "desk"));
         Assert.Null(store.Resolve("display", "desk"));
-        Assert.Throws<ArgumentException>(() => store.SetAlias("audio", "dev-2", "DESK", ["dev-1", "dev-2"]));
+        Assert.Throws<UserFacingException>(() => store.SetAlias("audio", "dev-2", "DESK", ["dev-1", "dev-2"]));
         store.SetAlias("display", "dev-2", "desk", []); // unique per category only
     }
 
@@ -282,10 +283,10 @@ public class AccessStoreTests
         store.SetAlias("audio", "dev-1", " desk ", ["dev-1"]);
         store.SetAlias("audio", "dev-2", "tv", ["dev-2"]);
 
-        Assert.Throws<ArgumentException>(() => store.RenameAlias("audio", "desk", "TV", []));
-        Assert.Throws<ArgumentException>(() => store.RenameAlias("audio", "desk", "default", []));
+        Assert.Throws<UserFacingException>(() => store.RenameAlias("audio", "desk", "TV", []));
+        Assert.Throws<UserFacingException>(() => store.RenameAlias("audio", "desk", "default", []));
         // An id that is only registered (its device is not connected) still counts as a known id.
-        Assert.Throws<ArgumentException>(() => store.RenameAlias("audio", "desk", "Dev-2", []));
+        Assert.Throws<UserFacingException>(() => store.RenameAlias("audio", "desk", "Dev-2", []));
         store.RenameAlias("audio", "DESK", "Desk", []); // changing only the case of the same alias
         store.RenameAlias("audio", "desk", "speakers", []);
         store.RebindAlias("audio", "speakers", "dev-3");
@@ -296,8 +297,8 @@ public class AccessStoreTests
 
         reopened.RemoveAlias("audio", "SPEAKERS");
         Assert.Null(reopened.Resolve("audio", "speakers"));
-        Assert.Throws<InvalidOperationException>(() => reopened.RebindAlias("audio", "speakers", "dev-1"));
-        Assert.Throws<InvalidOperationException>(() => reopened.RenameAlias("audio", "speakers", "x", []));
+        Assert.Throws<UserFacingException>(() => reopened.RebindAlias("audio", "speakers", "dev-1"));
+        Assert.Throws<UserFacingException>(() => reopened.RenameAlias("audio", "speakers", "x", []));
     }
 
     [Theory]
@@ -308,7 +309,7 @@ public class AccessStoreTests
     {
         using var t = new TempDatabase();
         t.Database.Migrate();
-        Assert.Throws<ArgumentException>(() => new AccessStore(t.Database, TimeProvider.System, new AuthorizationGate()).IssueClient(name, null, []));
+        Assert.Throws<UserFacingException>(() => new AccessStore(t.Database, TimeProvider.System, new AuthorizationGate()).IssueClient(name, null, []));
     }
 }
 
@@ -469,6 +470,6 @@ public class SettingsStoreTests
     {
         using var t = new TempDatabase();
         t.Database.Migrate();
-        Assert.Throws<ArgumentException>(() => new SettingsStore(t.Database, TimeProvider.System).Save(new AppSettings { BindAddress = bind }));
+        Assert.Throws<UserFacingException>(() => new SettingsStore(t.Database, TimeProvider.System).Save(new AppSettings { BindAddress = bind }));
     }
 }

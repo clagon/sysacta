@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Sysacta.Core;
 using Sysacta.Core.Auditing;
 using Sysacta.Core.Tools;
 using Sysacta.Infrastructure;
@@ -71,8 +72,8 @@ public class BluetoothServerTests
     {
         await using var f = await ServerFixture.StartAsync(includeBluetooth: true);
         // The store refuses both (S3-002); values left by an older version are planted directly.
-        Assert.All(Changes, n => Assert.Throws<InvalidOperationException>(() => f.Store.SetToolEnabled(n, true)));
-        Assert.Throws<InvalidOperationException>(() => f.Issue([.. Reads, .. Changes]));
+        Assert.All(Changes, n => Assert.Throws<UserFacingException>(() => f.Store.SetToolEnabled(n, true)));
+        Assert.Throws<UserFacingException>(() => f.Issue([.. Reads, .. Changes]));
         var issued = f.Issue(Reads);
         foreach (var n in Changes)
         {
