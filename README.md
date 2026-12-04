@@ -82,13 +82,45 @@ Bluetooth lists only devices already paired with the PC, from Windows' own paire
 
 ## Build and run
 
-Requirements: Windows 11 x64 and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+Requirements: Windows 11 x64 and the .NET SDK version in [global.json](global.json), exactly (no roll-forward). Install that version from [.NET downloads](https://dotnet.microsoft.com/download/dotnet/10.0) or with the official `dotnet-install` script; it installs next to any SDK you already have.
 
 ```powershell
 dotnet build Sysacta.sln -c Release
 dotnet test Sysacta.sln -c Release
 src\Sysacta.App\bin\Release\net10.0-windows10.0.19041.0\Sysacta.exe
 ```
+
+### Pinned dependencies
+
+NuGet versions are declared in `Directory.Packages.props` and the resolved graph (with content hashes) in each project's `packages.lock.json`. A normal restore works on Windows and WSL/Linux; CI runs `scripts/ci/restore-locked.ps1`, which fails if a lock file is missing, differs or does not match what was restored. Packages come from nuget.org only ([NuGet.Config](NuGet.Config)). The smoke test's MCP client has its own `scripts/ci/package-lock.json`, installed with `npm ci --ignore-scripts`; Node.js and npm versions are the `engines` of `scripts/ci/package.json`.
+
+To change a dependency or a tool version on purpose:
+
+1. NuGet: edit `Directory.Packages.props` or the project references (SDK: `global.json`), then regenerate the lock files **on WSL/Linux**. On Windows the desktop framework prunes some packages from the graph, and lock files regenerated there no longer restore in locked mode on Linux (CI would not notice).
+
+   ```bash
+   dotnet restore Sysacta.sln --force-evaluate
+   ```
+
+2. npm: edit `scripts/ci/package.json` (for Node.js, set `engines.node` and the npm version bundled with it), then regenerate the lock file with that npm.
+
+   ```bash
+   npm install --prefix scripts/ci --package-lock-only --ignore-scripts --engine-strict --registry=https://registry.npmjs.org/
+   ```
+
+3. Review the lock file diff (never edit lock files by hand), then run the locked restore, the tests and both vulnerability checks.
+
+   ```bash
+   dotnet restore Sysacta.sln --locked-mode
+   ```
+
+   ```bash
+   dotnet list Sysacta.sln package --vulnerable --include-transitive
+   ```
+
+   ```bash
+   npm audit --prefix scripts/ci
+   ```
 
 On first start Sysacta opens the management console, starts the MCP server on `http://127.0.0.1:8765/mcp` and keeps running in the notification area when the window is closed (use the tray menu → 終了 to exit). Data (settings, token hashes, audit log) is stored in `%LOCALAPPDATA%\Sysacta`.
 

@@ -136,6 +136,12 @@
 - 監査ログ・エラー・UI への秘密や生の例外の出力。
 - DLL インジェクション、カーネル改変、セキュリティ機構の回避(spec §12)。
 
+## 依存とビルドの固定(S3-004 / S3-010)
+
+- NuGet は `Directory.Packages.props` + 各プロジェクトの `packages.lock.json`、取得元は `NuGet.Config` の nuget.org だけ。CI は `scripts/ci/restore-locked.ps1`(欠落・不一致・ロックにあるのに解決されないパッケージで失敗。共有フレームワークが除外するものは除く)。
+- smoke の npm は `scripts/ci/package-lock.json` を `npm ci --ignore-scripts` で入れ、失敗したら後続を実行しない。
+- SDK は `global.json`、Node/npm は `scripts/ci/package.json` の `engines` の版。固定はパッケージの無害性を保証しない([phase-3b-3-progress.md](phase-3b-3-progress.md) の残存リスク)。
+
 ## 対象識別子とローカル別名(オーディオ)
 
 - 音声セッションの OS 識別子は実行ファイルのパスを含むため Core の外に出さない。公開・監査するのは `session_id` = `as_` + SHA-256(エンドポイント ID, セッションインスタンス ID) だけ(`AudioSessions.SessionId`)。ID の表は持たず、呼び出しのたびに列挙して照合する。

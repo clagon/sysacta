@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"
+
 jobs:
   build-test:
     runs-on: windows-latest
@@ -19,8 +23,31 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
-      - name: Restore
-        run: dotnet restore Sysacta.sln
+      # Node for the smoke test's MCP client (the actions above run on the runner's own Node).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: scripts/ci/package.json
+          package-manager-cache: false
+      - name: Check and record tool versions
+        shell: pwsh
+        run: |
+          $sdk = (Get-Content global.json -Raw | ConvertFrom-Json).sdk.version
+          $engines = (Get-Content scripts/ci/package.json -Raw | ConvertFrom-Json).engines
+          $actual = @{ dotnet = "$(dotnet --version)"; node = "$(node --version)"; npm = "$(npm --version)" }
+          $expected = @{ dotnet = $sdk; node = "v$($engines.node)"; npm = $engines.npm }
+          foreach ($tool in $expected.Keys) {
+            Write-Host "$tool $($actual[$tool]) (pinned $($expected[$tool]))"
+            if ($actual[$tool] -ne $expected[$tool]) { throw "$tool version does not match the pinned one." }
+          }
+          dotnet --info
+          python --version
+          Write-Host "runner image: $env:ImageOS $env:ImageVersion"
+      - name: Restore (locked)
+        shell: pwsh
+        run: ./scripts/ci/restore-locked.ps1
+      - name: Verify that the pinned restores fail closed
+        shell: pwsh
+        run: ./scripts/ci/verify-pinning.ps1
       - name: Build
         run: dotnet build Sysacta.sln -c Release --no-restore
       # Hardware tests that change device state are opt-in (SYSACTA_HARDWARE_TESTS) and never run in CI.

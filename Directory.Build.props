@@ -12,5 +12,7 @@
     <Company>Sysacta</Company>
     <Product>Sysacta</Product>
     <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- packages.lock.json per project; CI restores with locked mode (README: Dependencies). -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 </Project>
