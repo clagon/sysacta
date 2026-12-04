@@ -19,7 +19,7 @@ dotnet test Sysacta.sln -c Release
 ```
 
 - .NET SDK は `global.json` の版そのもの(`rollForward: disable`)。パッケージのバージョンは `Directory.Packages.props` だけで管理する。csproj に `Version=` を書かない。
-- 解決結果は各プロジェクトの `packages.lock.json`(smoke の npm は `scripts/ci/package-lock.json`)で固定する。手で編集しない。依存・SDK・Node の更新手順は README の「Pinned dependencies」。CI の固定 restore(`scripts/ci/restore-locked.ps1`)と `npm ci --ignore-scripts` に、固定しない取得へのフォールバックを足さない。
+- 解決結果は各プロジェクトの `packages.lock.json`(smoke の npm は `scripts/ci/package-lock.json`)で固定する。手で編集しない。NuGet のロックの再生成は WSL/Linux で行う。依存・SDK・Node の更新手順は README の「Pinned dependencies」。CI の固定 restore(`scripts/ci/restore-locked.ps1`)と `npm ci --ignore-scripts` に、固定しない取得へのフォールバックを足さない。
 - Linux/WSL でもビルドできる (`EnableWindowsTargeting`)。Linux では Core/Infrastructure/Mcp のテストが実行され、Windows.Tests はスキップ、App.Tests (WPF) は対象外になる。**Windows 専用の挙動は CI (windows-latest) か実機で確認する。**
 - 実デバイスの状態を変えるテストは `SYSACTA_HARDWARE_TESTS=1` のときだけ動かし、必ず元に戻す。電源操作・ネットワーク切断・画面消失を起こす操作を実機テストとして自動実行しない。
 

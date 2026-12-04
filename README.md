@@ -96,7 +96,7 @@ NuGet versions are declared in `Directory.Packages.props` and the resolved graph
 
 To change a dependency or a tool version on purpose:
 
-1. NuGet: edit `Directory.Packages.props` or the project references (SDK: `global.json`), then regenerate the lock files.
+1. NuGet: edit `Directory.Packages.props` or the project references (SDK: `global.json`), then regenerate the lock files **on WSL/Linux**. On Windows the desktop framework prunes some packages from the graph, and lock files regenerated there no longer restore in locked mode on Linux (CI would not notice).
 
    ```bash
    dotnet restore Sysacta.sln --force-evaluate
@@ -105,7 +105,7 @@ To change a dependency or a tool version on purpose:
 2. npm: edit `scripts/ci/package.json` (for Node.js, set `engines.node` and the npm version bundled with it), then regenerate the lock file with that npm.
 
    ```bash
-   npm install --prefix scripts/ci --package-lock-only --ignore-scripts
+   npm install --prefix scripts/ci --package-lock-only --ignore-scripts --engine-strict --registry=https://registry.npmjs.org/
    ```
 
 3. Review the lock file diff (never edit lock files by hand), then run the locked restore, the tests and both vulnerability checks.

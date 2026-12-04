@@ -6,7 +6,7 @@
 |---|---|
 | 基点(最新 main) | `3acc942e09a52fe9b25626f9cb021272cc954a69`(#32 3B-3 定義のマージ後) |
 | ブランチ | `phase-3b-3` |
-| 実装 SHA | @@SHA@@ |
+| 実装 SHA | `206e9e1`(初版)、`0f16153`、`@@FIX@@`(独立レビュー対応。最終コード) |
 | PR | [clagon/sysacta#33](https://github.com/clagon/sysacta/pull/33)(自動マージなし) |
 
 本番コード・権限・DB スキーマ・ツール契約・直接依存の版・TFM は変更していない。
@@ -22,10 +22,10 @@
 
 - `Directory.Build.props` の `RestorePackagesWithLockFile`。版の宣言は引き続き `Directory.Packages.props` だけ(中央管理・推移的固定を維持)。ロックは `dotnet restore`(空の専用パッケージキャッシュ)で生成し、手で編集していない。
 - `NuGet.Config`: 利用者・マシン設定のソース、フォールバックフォルダー、無効化ソース、ソースマッピングを `clear` し、`https://api.nuget.org/v3/index.json` だけにする。署名・TLS・ハッシュ検証の設定は変更していない。開発者のグローバル設定は変更していない。
-- `scripts/ci/restore-locked.ps1`(CI の restore): (1) すべての追跡 csproj にロックがあること、(2) `dotnet restore Sysacta.sln --locked-mode`、(3) restore がロックを作成・変更していないこと、(4) 各ロック内のすべての依存が、ロックされた版で下限を満たすこと。失敗時に通常の restore へ戻る経路はない。build は `--no-restore`、test は `--no-build` のまま。
-- (1) と (4) が必要な理由(隔離コピーで確認): `--locked-mode` だけでは、ロックが欠落していると黙って再生成して終了コード 0。また推移的依存の `resolved` だけを下げた改変(`NAudio.Core` 3.3.0 → 3.2.0)は restore も Release build も終了コード 0・警告 0 で、そのパッケージが `project.assets.json` から消える。(4) は当初 `project.assets.json` との照合で実装したが、Windows CI(run 47163350702)では共有フレームワークが提供する `Microsoft.Win32.SystemEvents` 10.0.0 がロックにあっても assets の libraries に載らず失敗したため、OS に依存しないロック内の整合性検査に置き換えた。
+- `scripts/ci/restore-locked.ps1`(CI の restore): (1) すべての追跡 csproj にロックがあること、(2) `dotnet restore Sysacta.sln --locked-mode`、(3) restore がロックを作成・変更していないこと、(4) ロックの全パッケージが `obj/project.assets.json` に解決されていること(`packagesToPrune` にあり版が上限以下のものは除く)。失敗時に通常の restore へ戻る経路はない。build は `--no-restore`、test は `--no-build` のまま。
+- (1) と (4) が必要な理由(隔離コピーで確認): `--locked-mode` だけでは、ロックが欠落していると黙って再生成して終了コード 0。また推移的依存の `resolved` だけを下げた改変(`NAudio.Core` 3.3.0 → 3.2.0)は restore も Release build も終了コード 0・警告 0 で、そのパッケージが `project.assets.json` から消える。(4) は当初 assets との完全一致で実装し、Windows CI(run 47163350702)で失敗した(Windows ではデスクトップの共有フレームワークが SystemEvents などを除外する)。次にロック内の依存の整合性検査(`0f16153`)に置き換えたが、独立レビューで 2 箇所を同時に改変すると回避できると指摘され、除外分を許可する assets 照合にした。
 - npm: `scripts/ci/run-mcp-client.ps1`(smoke から呼ぶ)が一意な一時ディレクトリへ `mcp-client.mjs` / `package.json` / `package-lock.json` をコピーし、`npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/`。失敗なら例外で終了して `node` を実行しない。終了時にそのディレクトリだけを削除する。ロックは npm 11.21.3 の `npm install --package-lock-only --ignore-scripts` で生成。
-- 更新手順は README の「Pinned dependencies」。
+- 更新手順は README の「Pinned dependencies」。**NuGet のロックの再生成は WSL/Linux で行う**: Windows で `--force-evaluate` すると除外分がロックから消え、Linux の固定 restore が失敗する(独立レビューが pruning を模擬して確認。実 Windows での再生成は未確認)。Linux 生成のロックが Windows の固定 restore を通ることは CI で確認済み。グラフを変える `RestoreEnablePackagePruning=false` は採用しない。
 
 ## 版の選定(2026-12-04 時点)
 
@@ -93,7 +93,7 @@ npm(`scripts/ci`、直接は @modelcontextprotocol/sdk のみ、95 エントリ�
 | 中央版の変更 / 直接参照の追加 | NU1004 で失敗 |
 | `contentHash` の改変(空・温まったキャッシュの両方) | NU1403 で失敗 |
 | ロックから推移的依存のエントリを削除 | NU1102 で失敗 |
-| ロックの推移的依存の `resolved` を下げる | **`--locked-mode` は成功**(上記。検査 (4) を追加) |
+| ロックの推移的依存の `resolved` を下げる | **`--locked-mode` は成功**(上記。検査 (4) を追加。親の参照も削除する 2 箇所改変も (4) で検出(Linux で確認)) |
 | ロックの欠落 | **`--locked-mode` は黙って再生成して成功**(検査 (1) を追加) |
 | 固定した SDK がない(`global.json` を未導入の版に) | `dotnet` が非 0 で終了 |
 | locked restore / 通常の restore / build の繰り返し | ロック変化なし |
@@ -114,7 +114,19 @@ npm(`scripts/ci`、直接は @modelcontextprotocol/sdk のみ、95 エントリ�
 
 ## 独立レビュー
 
-@@REVIEW@@
+実装に関与していない別のエージェントがコードとセキュリティの観点で読み取り専用レビューを行った(対象 `3acc942..0f16153`)。重大の指摘はなし。ロックの取得元・integrity(95 件が registry のメタデータと一致)、直接依存の版が不変であること、Actions 4 件の SHA とタグの一致、版の選定、最小権限の維持を確認。
+
+| 指摘 | 重要度 | 対応 |
+|---|---|---|
+| 初版の assets 照合が Windows CI で誤検知 | 高 | `0f16153` で解消(その後、下の指摘で再修正) |
+| ロック内の整合性検査は 2 箇所の改変で回避でき、ネイティブ SQLite も黙って脱落し得る | 中 | `packagesToPrune` を許可する assets 照合に変更。`verify-pinning.ps1` に 2 箇所改変を追加 |
+| Windows でロックを再生成すると Linux の固定 restore が壊れる | 中 | 再生成は WSL/Linux と README / AGENTS.md に明記(CI は検出しない。残存リスク) |
+| 推移的依存を正しい `contentHash` 付きで引き上げる、参照だけを変える等の手編集は通る | 低 | 残存リスクに記録 |
+| README / security.md の説明が検査と不一致 | 低 | 修正 |
+| 負の検証の対照が root の script だけ | 低 | 依存の postinstall も対照で要求。ロック欠落のケースは `npm ci` より前のコピーで失敗する(fail closed。`npm ci` 自体の欠落時の失敗はローカルで確認済み) |
+| npm の更新手順が npm の版を強制しない | 低 | `--engine-strict` と `--registry` を追加(npm 11.19.1 が EBADENGINE で失敗することを確認) |
+
+レビューの限界: `.ps1` はレビューでもローカル実行していない(Windows CI で実行)。Windows の pruning は Linux 上の模擬。
 
 ## 3E に残すもの
 
@@ -123,7 +135,8 @@ npm(`scripts/ci`、直接は @modelcontextprotocol/sdk のみ、95 エントリ�
 ## 残存リスク
 
 - ロックと `--ignore-scripts` はパッケージの無害性を保証しない。import 時のコード、NuGet のビルドターゲット・analyzer・ネイティブ DLL は実行される。
-- ロックを含む PR 自体が悪意ある場合は防げない(検査スクリプトも PR で変えられる)。ロックの差分はレビューする。
+- ロックを含む PR 自体が悪意ある場合は防げない(検査スクリプトも PR で変えられる)。推移的依存を正しい `contentHash` ごと引き上げる改変や、参照だけの変更は固定 restore を通る。ロックの差分はレビューする。
+- Windows でロックを再生成してコミットしても CI は通り、WSL/Linux の固定 restore だけが失敗する。
 - 公開から日が浅い推移的依存(npm)がある。
 - `windows-latest` のイメージ、OS・ランタイムのパッチ、Python、Actions の実行ランタイム、nuget.org / npm / nodejs.org の可用性は固定していない。バイト単位で同一のビルドは保証しない。
 - 正確な SDK の固定は自動のパッチ適用も止める。セキュリティリリースのたびに `global.json` と Node の版を更新する必要がある。

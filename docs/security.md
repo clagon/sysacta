@@ -138,7 +138,7 @@
 
 ## 依存とビルドの固定(S3-004 / S3-010)
 
-- NuGet は `Directory.Packages.props` + 各プロジェクトの `packages.lock.json`、取得元は `NuGet.Config` の nuget.org だけ。CI は `scripts/ci/restore-locked.ps1`(欠落・不一致・解決されないロック項目で失敗)。
+- NuGet は `Directory.Packages.props` + 各プロジェクトの `packages.lock.json`、取得元は `NuGet.Config` の nuget.org だけ。CI は `scripts/ci/restore-locked.ps1`(欠落・不一致・ロックにあるのに解決されないパッケージで失敗。共有フレームワークが除外するものは除く)。
 - smoke の npm は `scripts/ci/package-lock.json` を `npm ci --ignore-scripts` で入れ、失敗したら後続を実行しない。
 - SDK は `global.json`、Node/npm は `scripts/ci/package.json` の `engines` の版。固定はパッケージの無害性を保証しない([phase-3b-3-progress.md](phase-3b-3-progress.md) の残存リスク)。
 

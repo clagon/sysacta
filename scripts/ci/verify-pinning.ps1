@@ -50,7 +50,12 @@ try {
 
     Edit-Json (Join-Path $copy $lock) { param($j) foreach ($f in $j.dependencies.Values) { $f["NAudio.Core"].resolved = "3.2.0" } }
     git -C $copy -c user.name=verify -c user.email=verify@example.invalid commit --quiet -am tampered
-    Assert-Fails (Invoke-Script $guard) "is below what" "a committed transitive version lowered by hand"
+    Assert-Fails (Invoke-Script $guard) "was not restored" "a committed transitive version lowered by hand"
+
+    # The same with the dependent's reference removed too, so that the lock file is consistent with itself.
+    Edit-Json (Join-Path $copy $lock) { param($j) foreach ($f in $j.dependencies.Values) { $f["NAudio.Wasapi"].Remove("dependencies") } }
+    git -C $copy -c user.name=verify -c user.email=verify@example.invalid commit --quiet -am tampered-twice
+    Assert-Fails (Invoke-Script $guard) "was not restored" "a lowered version with its reference removed"
 
     # npm: the real runner script with a stand-in client that leaves a marker when it is reached.
     $npm = Join-Path $root "npm"
@@ -102,7 +107,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Could not lock the fixture." }
 
         npm ci --no-audit --no-fund --silent
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $ran "root"))) { throw "Control failed: the fixture's script did not run." }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $ran "root")) -or -not (Test-Path (Join-Path $ran "dependency"))) {
+            throw "Control failed: the fixture's scripts did not run."
+        }
         Remove-Item (Join-Path $ran "*"), node_modules -Recurse -Force
     } finally { Pop-Location }
     $result = Invoke-Client
