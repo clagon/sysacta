@@ -50,7 +50,7 @@ try {
 
     Edit-Json (Join-Path $copy $lock) { param($j) foreach ($f in $j.dependencies.Values) { $f["NAudio.Core"].resolved = "3.2.0" } }
     git -C $copy -c user.name=verify -c user.email=verify@example.invalid commit --quiet -am tampered
-    Assert-Fails (Invoke-Script $guard) "was not restored" "a committed transitive version lowered by hand"
+    Assert-Fails (Invoke-Script $guard) "is below what" "a committed transitive version lowered by hand"
 
     # npm: the real runner script with a stand-in client that leaves a marker when it is reached.
     $npm = Join-Path $root "npm"
