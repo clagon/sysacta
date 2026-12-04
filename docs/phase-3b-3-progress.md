@@ -6,7 +6,7 @@
 |---|---|
 | 基点(最新 main) | `3acc942e09a52fe9b25626f9cb021272cc954a69`(#32 3B-3 定義のマージ後) |
 | ブランチ | `phase-3b-3` |
-| 実装 SHA | `206e9e1`(初版)、`0f16153`、`@@FIX@@`(独立レビュー対応。最終コード) |
+| 実装 SHA | `206e9e1`(初版)、`0f16153`、`f4c6bec`(独立レビュー対応。最終コード) |
 | PR | [clagon/sysacta#33](https://github.com/clagon/sysacta/pull/33)(自動マージなし) |
 
 本番コード・権限・DB スキーマ・ツール契約・直接依存の版・TFM は変更していない。
@@ -110,7 +110,15 @@ npm(`scripts/ci`、直接は @modelcontextprotocol/sdk のみ、95 エントリ�
 |---|---|---|
 | WSL/Linux(SDK 10.0.404) | `dotnet restore --locked-mode` → `dotnet build -c Release --no-restore` | 警告 0・エラー 0 |
 | WSL/Linux | `dotnet test Sysacta.sln -c Release --no-build -m:1` | Core 1102、Infrastructure 96、Mcp 181、Windows 76 成功・62 スキップ(Windows 専用)。App.Tests は WPF のため対象外 |
-| Windows CI | @@CI@@ |
+| Windows CI(run [47447455283](https://github.com/clagon/sysacta/actions/runs/47447455283)、`f4c6bec`) | 固定 restore、固定の失敗経路の検査、build(警告 0・エラー 0)、test、app smoke | 全ステップ成功。App 78、Core 1102、Infrastructure 96、Mcp 181、Windows 127 成功・11 スキップ(音声・ディスプレイ・メディア・既定デバイス変更の実機系。CI では有効にしない) |
+
+CI の環境(同 run): dotnet 10.0.404、node v24.23.0、npm 11.21.3、Python 3.12.10、runner image win25-vs2026 20261129.326.1。smoke では独立した TypeScript クライアントで、認証、tools/list(`audio_get_state` のみ)、呼び出し(ランナーに音声デバイスがなく `TARGET_NOT_FOUND`)、未付与ツールの `PERMISSION_DENIED` を確認した。
+
+`verify-pinning.ps1` の確認(11 件すべて ok): 無改変の restore 成功、宣言とロックの版の不一致、ロック欠落、`contentHash` の改変、推移的依存の版の引き下げ、親の参照も削除した引き下げ、固定 install でクライアントに到達、`package.json` とロックの不一致、失敗後にクライアントを実行しない、`package-lock.json` の欠落、ライフサイクルスクリプトが実行されない(対照の `npm ci` では root と依存の両方が実行される)。
+
+Actions の警告は、上記の Node 20 非推奨の 1 件(`checkout` / `setup-dotnet` / `upload-artifact`)。ログには Actions 内部の Node の `DEP0040` / `DEP0169` の非推奨メッセージもある。いずれもビルド警告ではない。
+
+途中の失敗: run 47163350702(`206e9e1`)は固定 restore の照合の誤検知で失敗。run 47445179916(`0f16153`)は全ステップ成功。
 
 ## 独立レビュー
 
@@ -126,6 +134,8 @@ npm(`scripts/ci`、直接は @modelcontextprotocol/sdk のみ、95 エントリ�
 | 負の検証の対照が root の script だけ | 低 | 依存の postinstall も対照で要求。ロック欠落のケースは `npm ci` より前のコピーで失敗する(fail closed。`npm ci` 自体の欠落時の失敗はローカルで確認済み) |
 | npm の更新手順が npm の版を強制しない | 低 | `--engine-strict` と `--registry` を追加(npm 11.19.1 が EBADENGINE で失敗することを確認) |
 
+再レビュー(`0f16153..f4c6bec`): 重大・高・中の新しい指摘はなし。Linux と Windows の pruning の模擬で、無改変は通過し(模擬 Windows で許可されるのは App / App.Tests の SystemEvents・CodeDom・Drawing.Common の 6 件)、版の引き下げ(辺の削除・引き下げの併用を含む)とネイティブ SQLite の脱落は検出された。低の残存 1 件は下の残存リスクに記録した。
+
 レビューの限界: `.ps1` はレビューでもローカル実行していない(Windows CI で実行)。Windows の pruning は Linux 上の模擬。
 
 ## 3E に残すもの
@@ -136,6 +146,7 @@ npm(`scripts/ci`、直接は @modelcontextprotocol/sdk のみ、95 エントリ�
 
 - ロックと `--ignore-scripts` はパッケージの無害性を保証しない。import 時のコード、NuGet のビルドターゲット・analyzer・ネイティブ DLL は実行される。
 - ロックを含む PR 自体が悪意ある場合は防げない(検査スクリプトも PR で変えられる)。推移的依存を正しい `contentHash` ごと引き上げる改変や、参照だけの変更は固定 restore を通る。ロックの差分はレビューする。
+- 共有フレームワークの除外対象(`packagesToPrune`)にある ID は、上限以下なら依存元の要求未満への引き下げも検査を通る。該当パッケージはフレームワークが提供する。
 - Windows でロックを再生成してコミットしても CI は通り、WSL/Linux の固定 restore だけが失敗する。
 - 公開から日が浅い推移的依存(npm)がある。
 - `windows-latest` のイメージ、OS・ランタイムのパッチ、Python、Actions の実行ランタイム、nuget.org / npm / nodejs.org の可用性は固定していない。バイト単位で同一のビルドは保証しない。
